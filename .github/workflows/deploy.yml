@@ -17,10 +17,10 @@ on:
       run_migrations:
         description: "Run database migrations"
         required: true
-        default: "true"
+        default: "false"
 
 jobs:
-  build-and-deploy:
+  deploy:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -36,7 +36,7 @@ jobs:
           go test ./...
           go vet ./...
 
-      - name: Build static Linux binary
+      - name: Build Linux binary
         run: |
           mkdir -p dist
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/commentum ./cmd/api
@@ -60,82 +60,22 @@ jobs:
           target: "/root/commentum-api"
           strip_components: 1
 
-      - name: Setup DB, Systemd Service & Caddy HTTPS
+      - name: Setup Service, Migrations & Caddy HTTPS
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SERVER_IP }}
           username: root
           password: ${{ secrets.SSH_PASSWORD }}
-          env:
-            RUN_MIGRATIONS: ${{ github.event_name == 'push' && 'true' || inputs.run_migrations }}
           script: |
             set -eo pipefail
             APP_DIR=/root/commentum-api
             chmod +x "$APP_DIR/commentum.next"
             mv -f "$APP_DIR/commentum.next" "$APP_DIR/commentum"
 
-            # 1. Ensure an isolated PostgreSQL cluster on 127.0.0.1:5433 (never touches v2 on 5432)
-            if ! command -v psql >/dev/null 2>&1; then
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y -qq postgresql postgresql-client
-            fi
-
-            if [ ! -d /etc/postgresql ] || ! pg_lsclusters -h | awk '{print $1,$2,$3}' | grep -q ' commentum 5433$'; then
-              PG_VER=$(ls /usr/lib/postgresql | sort -V | tail -n1)
-              pg_createcluster "$PG_VER" commentum --start -- -p 5433 -h 127.0.0.1
-            else
-              pg_ctlcluster "$(pg_lsclusters -h | awk '$2=="commentum"{print $1; exit}')" commentum start || true
-            fi
-
-            # 2. Initialize .env once if missing (upload/edit /root/commentum-api/.env anytime; never overwritten)
-            if [ ! -f "$APP_DIR/.env" ]; then
-              PG_PASS=$(openssl rand -hex 20)
-              su - postgres -c "psql -p 5433 -c \"ALTER USER postgres WITH PASSWORD '$PG_PASS';\""
-              su - postgres -c "psql -p 5433 -tc \"SELECT 1 FROM pg_database WHERE datname='commentum'\" | grep -q 1 || createdb -p 5433 commentum"
-
-              JWT_VAL=$(openssl rand -hex 32)
-              TOK_VAL="cmt_$(openssl rand -hex 24)"
-              cat > "$APP_DIR/.env" <<EOF
-            PORT=8090
-            DOMAIN=commentum.duckdns.org
-            DATABASE_URL=postgres://postgres:${PG_PASS}@127.0.0.1:5433/commentum?sslmode=disable
-            JWT_SECRET=${JWT_VAL}
-            JWT_TTL_MINUTES=60
-            REFRESH_TTL_DAYS=30
-            API_TOKEN=${TOK_VAL}
-            DISCORD_ENABLED=false
-            FCM_ENABLED=false
-            DANTOTSU_SYNC_ENABLED=false
-            EOF
-              chmod 600 "$APP_DIR/.env"
-            fi
-
-            # 3. Apply new migrations cleanly via schema_migrations tracking
-            if [ "$RUN_MIGRATIONS" = "true" ]; then
-              DB_URL=$(grep '^DATABASE_URL=' "$APP_DIR/.env" | cut -d= -f2-)
-              psql "$DB_URL" -v ON_ERROR_STOP=1 -c "CREATE TABLE IF NOT EXISTS public.schema_migrations (filename TEXT PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT NOW());"
-              for f in "$APP_DIR"/migrations/*.sql; do
-                [ -f "$f" ] || continue
-                BASE=$(basename "$f")
-                APPLIED=$(psql "$DB_URL" -t -A -c "SELECT count(*) FROM public.schema_migrations WHERE filename='$BASE';")
-                if [ "$APPLIED" = "0" ]; then
-                  echo "Running migration: $BASE"
-                  psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$f"
-                  psql "$DB_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO public.schema_migrations (filename) VALUES ('$BASE') ON CONFLICT (filename) DO NOTHING;"
-                else
-                  echo "Skipped (already applied): $BASE"
-                fi
-              done
-            fi
-
-            # 4. Install & restart systemd service (stop old binary cleanly before swap)
             cp "$APP_DIR/deploy/commentum.service" /etc/systemd/system/commentum.service
             systemctl daemon-reload
             systemctl enable commentum
-            systemctl restart commentum
 
-            # 5. Wire commentum.duckdns.org HTTPS in existing Caddy without touching anymex.duckdns.org
             if [ -f /root/commentum/Caddyfile ] && ! grep -q 'commentum.duckdns.org' /root/commentum/Caddyfile; then
               cat >> /root/commentum/Caddyfile <<'CADDY'
 
@@ -147,6 +87,31 @@ jobs:
               docker exec commentum-caddy caddy reload --config /etc/caddy/Caddyfile
             fi
 
+            if [ ! -f "$APP_DIR/.env" ]; then
+              echo "Binary uploaded. Upload $APP_DIR/.env, apply migrations/*.sql, then run: systemctl restart commentum"
+              exit 0
+            fi
+
+            if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.run_migrations }}" = "true" ]; then
+              DB_URL=$(grep '^DATABASE_URL=' "$APP_DIR/.env" | cut -d= -f2-)
+              if [ -n "$DB_URL" ]; then
+                psql "$DB_URL" -v ON_ERROR_STOP=1 -c "CREATE TABLE IF NOT EXISTS public.schema_migrations (filename TEXT PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT NOW());"
+                for f in "$APP_DIR"/migrations/*.sql; do
+                  [ -f "$f" ] || continue
+                  BASE=$(basename "$f")
+                  APPLIED=$(psql "$DB_URL" -t -A -c "SELECT count(*) FROM public.schema_migrations WHERE filename='$BASE';")
+                  if [ "$APPLIED" = "0" ]; then
+                    echo "Running migration: $BASE"
+                    psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$f"
+                    psql "$DB_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO public.schema_migrations (filename) VALUES ('$BASE') ON CONFLICT (filename) DO NOTHING;"
+                  else
+                    echo "Skipped (already applied): $BASE"
+                  fi
+                done
+              fi
+            fi
+
+            systemctl restart commentum
             sleep 1
             curl -fsS http://127.0.0.1:8090/health
             echo "Deploy complete"
