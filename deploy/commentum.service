@@ -1,0 +1,14 @@
+[Unit]
+Description=Commentum API
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+WorkingDirectory=/root/commentum-api
+EnvironmentFile=/root/commentum-api/.env
+ExecStart=/root/commentum-api/commentum
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

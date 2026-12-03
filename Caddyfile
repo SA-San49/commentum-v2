@@ -1,0 +1,4 @@
+{$DOMAIN:commentum.duckdns.org} {
+	encode gzip
+	reverse_proxy 127.0.0.1:{$PORT:8090}
+}

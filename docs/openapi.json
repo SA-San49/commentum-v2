@@ -1,0 +1,1253 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Commentum API",
+    "version": "3.0.0",
+    "description": "Cross-provider anime and manga comments API supporting unified accounts (AniList, MAL, SIMKL), threaded replies, votes, moderation, points, profile customizations, in-app notifications, and announcements."
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Current server (auto)"
+    },
+    {
+      "url": "http://localhost:8090",
+      "description": "Local development server"
+    }
+  ],
+  "tags": [
+    { "name": "Health" },
+    { "name": "Auth" },
+    { "name": "Media" },
+    { "name": "Comments" },
+    { "name": "Reports" },
+    { "name": "Moderation" },
+    { "name": "Users" },
+    { "name": "Customizations" },
+    { "name": "Points" },
+    { "name": "Notifications" },
+    { "name": "Announcements" },
+    { "name": "Ops" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Commentum session JWT from POST /v1/auth/login"
+      },
+      "BackupToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Backup-Token",
+        "description": "Optional static BACKUP_TOKEN (alternatively use super_admin BearerAuth)"
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["success", "error"],
+        "properties": {
+          "success": { "type": "boolean", "example": false },
+          "error": { "type": "string" }
+        }
+      },
+      "SuccessResponse": {
+        "type": "object",
+        "required": ["success"],
+        "properties": {
+          "success": { "type": "boolean", "example": true }
+        }
+      },
+      "ProviderTokenInput": {
+        "type": "object",
+        "required": ["provider", "access_token"],
+        "properties": {
+          "provider": { "type": "string", "enum": ["anilist", "mal", "myanimelist", "simkl"] },
+          "access_token": { "type": "string" }
+        }
+      },
+      "LinkedProvider": {
+        "type": "object",
+        "properties": {
+          "provider": { "type": "string", "enum": ["anilist", "mal", "simkl"] },
+          "provider_user_id": { "type": "string" },
+          "username": { "type": "string" },
+          "avatar_url": { "type": "string", "nullable": true },
+          "banner_url": { "type": "string", "nullable": true },
+          "is_primary": { "type": "boolean" },
+          "linked_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Restrictions": {
+        "type": "object",
+        "properties": {
+          "banned": { "type": "boolean" },
+          "banned_until": { "type": "string", "format": "date-time", "nullable": true },
+          "banned_reason": { "type": "string", "nullable": true },
+          "muted": { "type": "boolean" },
+          "muted_until": { "type": "string", "format": "date-time", "nullable": true },
+          "muted_reason": { "type": "string", "nullable": true },
+          "warnings_count": { "type": "integer" }
+        }
+      },
+      "Customizations": {
+        "type": "object",
+        "properties": {
+          "avatar_decoration": { "type": "string", "nullable": true },
+          "banner_theme": { "type": "string", "nullable": true },
+          "nameplate_theme": { "type": "string", "nullable": true },
+          "profile_effect_url": { "type": "string", "nullable": true }
+        }
+      },
+      "UserProfile": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer", "format": "int64" },
+          "username": { "type": "string" },
+          "avatar_url": { "type": "string", "nullable": true },
+          "banner_url": { "type": "string", "nullable": true },
+          "primary_provider": { "type": "string", "enum": ["anilist", "mal", "simkl"] },
+          "role": { "type": "string", "enum": ["user", "moderator", "admin", "super_admin", "app_owner", "owner"] },
+          "restrictions": { "$ref": "#/components/schemas/Restrictions" },
+          "customizations": { "$ref": "#/components/schemas/Customizations" },
+          "linked_accounts": {
+            "type": "object",
+            "additionalProperties": { "$ref": "#/components/schemas/LinkedProvider" }
+          },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Badge": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "short_name": { "type": "string" },
+          "category": { "type": "string", "enum": ["role", "tier"] },
+          "priority": { "type": "integer" },
+          "icon_url": { "type": "string", "nullable": true },
+          "svg_url": { "type": "string", "nullable": true },
+          "color": { "type": "string", "nullable": true },
+          "bg_color": { "type": "string", "nullable": true }
+        }
+      },
+      "CommentAuthor": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer", "format": "int64" },
+          "username": { "type": "string" },
+          "avatar_url": { "type": "string", "nullable": true },
+          "banner_url": { "type": "string", "nullable": true },
+          "role": { "type": "string" },
+          "customizations": { "$ref": "#/components/schemas/Customizations" },
+          "badges": { "type": "array", "items": { "$ref": "#/components/schemas/Badge" } },
+          "linked_accounts": {
+            "type": "object",
+            "additionalProperties": { "$ref": "#/components/schemas/LinkedProvider" }
+          }
+        }
+      },
+      "Comment": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer", "format": "int64" },
+          "media_id": { "type": "integer", "format": "int64" },
+          "client": { "type": "string", "enum": ["anilist", "mal", "simkl"], "example": "anilist" },
+          "parent_id": { "type": "integer", "format": "int64", "nullable": true },
+          "depth": { "type": "integer" },
+          "content": { "type": "string" },
+          "tag": { "type": "integer", "nullable": true, "description": "Episode or chapter number" },
+          "labels": { "type": "array", "items": { "type": "string" }, "example": ["general", "review"] },
+          "pinned": { "type": "boolean" },
+          "pinned_at": { "type": "string", "format": "date-time", "nullable": true },
+          "locked": { "type": "boolean" },
+          "locked_at": { "type": "string", "format": "date-time", "nullable": true },
+          "edited": { "type": "boolean" },
+          "edited_at": { "type": "string", "format": "date-time", "nullable": true },
+          "edit_count": { "type": "integer" },
+          "deleted": { "type": "boolean" },
+          "deleted_at": { "type": "string", "format": "date-time", "nullable": true },
+          "moderation_action": { "type": "string", "nullable": true },
+          "upvotes": { "type": "integer" },
+          "downvotes": { "type": "integer" },
+          "vote_score": { "type": "integer" },
+          "my_vote": { "type": "integer", "enum": [-1, 1], "nullable": true },
+          "original_language": { "type": "string", "nullable": true },
+          "language_name": { "type": "string", "nullable": true },
+          "translated_content": { "type": "string", "nullable": true },
+          "translated_at": { "type": "string", "format": "date-time", "nullable": true },
+          "author": { "$ref": "#/components/schemas/CommentAuthor" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" },
+          "reply_count": { "type": "integer", "description": "Direct visible reply count (lazy-load via GET /v1/comments/{id}/replies)" }
+        }
+      },
+      "CommentEdit": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer", "format": "int64" },
+          "comment_id": { "type": "integer", "format": "int64" },
+          "edited_by": { "type": "integer", "format": "int64" },
+          "old_content": { "type": "string" },
+          "new_content": { "type": "string" },
+          "old_tag": { "type": "integer", "nullable": true },
+          "new_tag": { "type": "integer", "nullable": true },
+          "old_labels": { "type": "array", "items": { "type": "string" } },
+          "new_labels": { "type": "array", "items": { "type": "string" } },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Report": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer", "format": "int64" },
+          "comment_id": { "type": "integer", "format": "int64" },
+          "reporter_id": { "type": "integer", "format": "int64" },
+          "reason": { "type": "string", "enum": ["spam", "offensive", "harassment", "spoiler", "nsfw", "off_topic", "other"] },
+          "notes": { "type": "string", "nullable": true },
+          "status": { "type": "string", "enum": ["pending", "resolved", "dismissed"] },
+          "reviewed_by": { "type": "integer", "format": "int64", "nullable": true },
+          "reviewed_at": { "type": "string", "format": "date-time", "nullable": true },
+          "review_notes": { "type": "string", "nullable": true },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Notification": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer", "format": "int64" },
+          "user_id": { "type": "integer", "format": "int64" },
+          "type": { "type": "string" },
+          "title": { "type": "string" },
+          "body": { "type": "string" },
+          "actor_id": { "type": "integer", "format": "int64", "nullable": true },
+          "actor_username": { "type": "string", "nullable": true },
+          "actor_avatar_url": { "type": "string", "nullable": true },
+          "comment_id": { "type": "integer", "format": "int64", "nullable": true },
+          "media_id": { "type": "integer", "format": "int64", "nullable": true },
+          "metadata": { "type": "object" },
+          "is_read": { "type": "boolean" },
+          "read_at": { "type": "string", "format": "date-time", "nullable": true },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "NotificationPreferences": {
+        "type": "object",
+        "properties": {
+          "notify_on_reply": { "type": "boolean" },
+          "notify_on_vote": { "type": "boolean" },
+          "notify_on_mention": { "type": "boolean" },
+          "notify_on_announcement": { "type": "boolean" },
+          "notify_on_recent_comment": { "type": "boolean" },
+          "notify_on_comment_delete": { "type": "boolean" },
+          "notify_on_mod_action": { "type": "boolean" }
+        }
+      },
+      "Announcement": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer", "format": "int64" },
+          "author_id": { "type": "integer", "format": "int64", "nullable": true },
+          "author_username": { "type": "string", "nullable": true },
+          "author_avatar_url": { "type": "string", "nullable": true },
+          "title": { "type": "string" },
+          "short_description": { "type": "string" },
+          "full_content": { "type": "string" },
+          "category": { "type": "string" },
+          "priority": { "type": "integer" },
+          "target_roles": { "type": "array", "items": { "type": "string" } },
+          "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+          "pinned": { "type": "boolean" },
+          "featured": { "type": "boolean" },
+          "published_at": { "type": "string", "format": "date-time", "nullable": true },
+          "expires_at": { "type": "string", "format": "date-time", "nullable": true },
+          "view_count": { "type": "integer" },
+          "is_read": { "type": "boolean", "nullable": true },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": ["Health"],
+        "summary": "Health and PostgreSQL ping check",
+        "responses": {
+          "200": { "description": "Healthy" },
+          "503": { "description": "Database unreachable" }
+        }
+      }
+    },
+    "/v1/auth/login": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Authenticate with one or more tracker tokens (AniList, MAL, SIMKL)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "provider": { "type": "string", "enum": ["anilist", "mal", "myanimelist", "simkl"] },
+                  "access_token": { "type": "string" },
+                  "tokens": { "type": "array", "items": { "$ref": "#/components/schemas/ProviderTokenInput" } }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Returns access_token (JWT), refresh_token, and unified user profile" },
+          "401": { "description": "Invalid provider token" },
+          "409": { "description": "Supplied tokens belong to different existing accounts" }
+        }
+      }
+    },
+    "/v1/auth/refresh": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Rotate refresh token and issue a fresh Commentum JWT",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["refresh_token"],
+                "properties": {
+                  "refresh_token": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Fresh access_token, refresh_token, and user profile" },
+          "401": { "description": "Invalid or expired refresh token" }
+        }
+      }
+    },
+    "/v1/auth/logout": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Revoke current auth session",
+        "security": [{ "BearerAuth": [] }],
+        "responses": { "200": { "description": "Logged out" } }
+      }
+    },
+    "/v1/auth/me": {
+      "get": {
+        "tags": ["Auth"],
+        "summary": "Get current authenticated user profile (single source of truth)",
+        "security": [{ "BearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Unified user profile" }
+        }
+      }
+    },
+    "/v1/auth/link": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Link an additional AniList, MAL, or SIMKL account",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProviderTokenInput" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated user profile with linked account" },
+          "409": { "description": "Provider account already linked to another user" }
+        }
+      }
+    },
+    "/v1/auth/link/{provider}": {
+      "delete": {
+        "tags": ["Auth"],
+        "summary": "Unlink a secondary provider account",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "provider", "in": "path", "required": true, "schema": { "type": "string", "enum": ["anilist", "mal", "myanimelist", "simkl"] } }
+        ],
+        "responses": {
+          "200": { "description": "Updated user profile" },
+          "400": { "description": "Cannot unlink primary provider" },
+          "404": { "description": "Provider not linked" }
+        }
+      }
+    },
+    "/v1/media/{provider}/{media_id}/comments": {
+      "get": {
+        "tags": ["Media"],
+        "summary": "Get top-level comments for a media item with reply_count (supports cross-provider merging)",
+        "security": [{}, { "BearerAuth": [] }],
+        "parameters": [
+          { "name": "provider", "in": "path", "required": true, "schema": { "type": "string", "enum": ["anilist", "mal", "simkl", "other"], "default": "anilist" }, "example": "anilist" },
+          { "name": "media_id", "in": "path", "required": true, "schema": { "type": "string", "default": "21" }, "example": "21" },
+          { "name": "scope", "in": "query", "schema": { "type": "string" } },
+          { "name": "sort", "in": "query", "schema": { "type": "string", "enum": ["newest", "oldest", "top", "controversial"], "default": "newest" } },
+          { "name": "tag", "in": "query", "schema": { "type": "integer", "minimum": 0 }, "description": "Filter by episode/chapter number" },
+          { "name": "label", "in": "query", "schema": { "type": "string" }, "description": "Filter by label (e.g. general, review)" },
+          { "name": "merge", "in": "query", "schema": { "type": "boolean", "default": true }, "description": "Merge comments across mapped providers" },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "minimum": 1, "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } }
+        ],
+        "responses": {
+          "200": { "description": "Top-level comments, stats, and pagination" }
+        }
+      }
+    },
+    "/v1/comments": {
+      "post": {
+        "tags": ["Comments"],
+        "summary": "Create a comment or reply",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["provider", "media_id", "content"],
+                "properties": {
+                  "provider": { "type": "string", "enum": ["anilist", "mal", "simkl", "other"] },
+                  "media_id": { "type": "string" },
+                  "scope": { "type": "string" },
+                  "parent_id": { "type": "integer", "format": "int64", "nullable": true },
+                  "content": { "type": "string", "minLength": 1, "maxLength": 10000 },
+                  "tag": { "type": "integer", "minimum": 0, "nullable": true },
+                  "labels": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Comment created" },
+          "403": { "description": "Banned, muted, or thread locked" },
+          "429": { "description": "Anti-spam rate limit exceeded" }
+        }
+      }
+    },
+    "/v1/comments/{id}": {
+      "patch": {
+        "tags": ["Comments"],
+        "summary": "Edit own comment and record full history in comment_edits",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["content"],
+                "properties": {
+                  "content": { "type": "string", "minLength": 1, "maxLength": 10000 },
+                  "tag": { "type": "integer", "minimum": 0, "nullable": true },
+                  "labels": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated comment" },
+          "403": { "description": "Not author or thread locked" },
+          "404": { "description": "Comment not found" }
+        }
+      },
+      "delete": {
+        "tags": ["Comments"],
+        "summary": "Delete comment (self-delete for author, or mod-delete for moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "reason": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Comment soft-deleted" },
+          "403": { "description": "Insufficient permissions" },
+          "404": { "description": "Comment not found" }
+        }
+      }
+    },
+    "/v1/comments/{id}/edits": {
+      "get": {
+        "tags": ["Comments"],
+        "summary": "Get full edit history for a comment",
+        "security": [{}, { "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": {
+          "200": { "description": "List of edit history snapshots" }
+        }
+      }
+    },
+    "/v1/comments/{id}/replies": {
+      "get": {
+        "tags": ["Comments"],
+        "summary": "Get paginated direct replies for a comment",
+        "security": [{}, { "BearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } },
+          { "name": "sort", "in": "query", "schema": { "type": "string", "enum": ["oldest", "newest", "top"], "default": "oldest" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1, "minimum": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20, "minimum": 1, "maximum": 100 } }
+        ],
+        "responses": {
+          "200": { "description": "Paginated direct replies with reply_count for nested threads" },
+          "404": { "description": "Comment not found" }
+        }
+      }
+    },
+    "/v1/comments/{id}/translate": {
+      "post": {
+        "tags": ["Comments"],
+        "summary": "Translate a comment on demand (markdown-aware)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "target_language": { "type": "string", "default": "en" } }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Translation result" } }
+      }
+    },
+    "/v1/comments/{id}/vote": {
+      "put": {
+        "tags": ["Comments"],
+        "summary": "Upvote, downvote, or remove vote on a comment (atomic, toggles on repeat)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["vote"],
+                "properties": {
+                  "vote": { "type": "string", "enum": ["upvote", "up", "downvote", "down", "remove", "none"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Updated vote counts and user_vote" } }
+      }
+    },
+    "/v1/comments/{id}/report": {
+      "post": {
+        "tags": ["Reports"],
+        "summary": "Report a comment for moderation",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["reason"],
+                "properties": {
+                  "reason": { "type": "string", "enum": ["spam", "offensive", "harassment", "spoiler", "nsfw", "off_topic", "other"] },
+                  "notes": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "201": { "description": "Report filed" } }
+      }
+    },
+    "/v1/reports": {
+      "get": {
+        "tags": ["Reports"],
+        "summary": "Get reports queue (moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["pending", "resolved", "dismissed"], "default": "pending" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 25 } }
+        ],
+        "responses": { "200": { "description": "Reports queue" } }
+      }
+    },
+    "/v1/reports/{id}/resolve": {
+      "post": {
+        "tags": ["Reports"],
+        "summary": "Resolve or dismiss a report (moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["resolution"],
+                "properties": {
+                  "resolution": { "type": "string", "enum": ["resolved", "dismissed"] },
+                  "review_notes": { "type": "string" },
+                  "delete_comment": { "type": "boolean", "default": false }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Report resolved" } }
+      }
+    },
+    "/v1/comments/{id}/pin": {
+      "post": {
+        "tags": ["Moderation"],
+        "summary": "Pin a comment (moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "reason": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "Comment pinned" } }
+      },
+      "delete": {
+        "tags": ["Moderation"],
+        "summary": "Unpin a comment (moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "reason": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "Comment unpinned" } }
+      }
+    },
+    "/v1/comments/{id}/lock": {
+      "post": {
+        "tags": ["Moderation"],
+        "summary": "Lock a comment thread (moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "reason": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "Thread locked" } }
+      },
+      "delete": {
+        "tags": ["Moderation"],
+        "summary": "Unlock a comment thread (moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "reason": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "Thread unlocked" } }
+      }
+    },
+    "/v1/moderation/logs": {
+      "get": {
+        "tags": ["Moderation"],
+        "summary": "List moderation audit logs (moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "user_id", "in": "query", "schema": { "type": "integer", "format": "int64" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 30 } }
+        ],
+        "responses": { "200": { "description": "Audit logs" } }
+      }
+    },
+    "/v1/users/search": {
+      "get": {
+        "tags": ["Users"],
+        "summary": "Public user search by username",
+        "parameters": [{ "name": "q", "in": "query", "required": true, "schema": { "type": "string", "minLength": 2, "maxLength": 50 } }],
+        "responses": { "200": { "description": "Matching active users" } }
+      }
+    },
+    "/v1/users": {
+      "get": {
+        "tags": ["Users"],
+        "summary": "List and filter users (moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "role", "in": "query", "schema": { "type": "string" } },
+          { "name": "q", "in": "query", "schema": { "type": "string" } },
+          { "name": "banned", "in": "query", "schema": { "type": "boolean" } },
+          { "name": "muted", "in": "query", "schema": { "type": "boolean" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 30 } }
+        ],
+        "responses": { "200": { "description": "Paginated user list" } }
+      }
+    },
+    "/v1/users/{id}": {
+      "get": {
+        "tags": ["Users"],
+        "summary": "Get user profile (includes restrictions if self or moderator+)",
+        "security": [{}, { "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": { "200": { "description": "User profile" }, "404": { "description": "Not found" } }
+      }
+    },
+    "/v1/users/{id}/comments": {
+      "get": {
+        "tags": ["Users"],
+        "summary": "Get user comment history (moderator+ sees deleted comments too)",
+        "security": [{}, { "BearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20 } }
+        ],
+        "responses": { "200": { "description": "User comments" } }
+      }
+    },
+    "/v1/users/{id}/warn": {
+      "post": {
+        "tags": ["Users"],
+        "summary": "Issue warning to user (moderator+, triggers auto-mute/auto-ban thresholds)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["reason"], "properties": { "reason": { "type": "string" } } } } }
+        },
+        "responses": { "200": { "description": "Warning applied" } }
+      }
+    },
+    "/v1/users/{id}/unwarn": {
+      "post": {
+        "tags": ["Users"],
+        "summary": "Decrement user warning count (moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "reason": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "Warning removed" } }
+      }
+    },
+    "/v1/users/{id}/mute": {
+      "post": {
+        "tags": ["Users"],
+        "summary": "Mute user (moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "duration_hours": { "type": "integer", "minimum": 0 }, "reason": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "User muted" } }
+      },
+      "delete": {
+        "tags": ["Users"],
+        "summary": "Unmute user (moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "reason": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "User unmuted" } }
+      }
+    },
+    "/v1/users/{id}/ban": {
+      "post": {
+        "tags": ["Users"],
+        "summary": "Ban user and revoke sessions (admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "duration_hours": { "type": "integer", "minimum": 0 },
+                  "reason": { "type": "string" },
+                  "delete_all_comments": { "type": "boolean", "default": false }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "User banned" } }
+      },
+      "delete": {
+        "tags": ["Users"],
+        "summary": "Unban user (admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "reason": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "User unbanned" } }
+      }
+    },
+    "/v1/users/{id}/role": {
+      "patch": {
+        "tags": ["Users"],
+        "summary": "Change user role (admin+, hierarchy enforced)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["role"],
+                "properties": {
+                  "role": { "type": "string", "enum": ["user", "moderator", "admin", "super_admin"] },
+                  "reason": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Role updated" } }
+      }
+    },
+    "/v1/customizations": {
+      "get": {
+        "tags": ["Customizations"],
+        "summary": "List active customizations catalog items",
+        "parameters": [
+          { "name": "type", "in": "query", "schema": { "type": "string" } },
+          { "name": "category", "in": "query", "schema": { "type": "string" } },
+          { "name": "search", "in": "query", "schema": { "type": "string" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 100 } }
+        ],
+        "responses": { "200": { "description": "Catalog items" } }
+      }
+    },
+    "/v1/users/me/customizations": {
+      "patch": {
+        "tags": ["Customizations"],
+        "summary": "Equip/update profile customizations",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Customizations" } } }
+        },
+        "responses": { "200": { "description": "Updated customizations" } }
+      }
+    },
+    "/v1/customizations/{id}/unlock": {
+      "post": {
+        "tags": ["Customizations"],
+        "summary": "Unlock a customization item (free for staff or 0-point items, otherwise spends points)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Unlocked item and remaining points" } }
+      }
+    },
+    "/v1/users/customizations/batch": {
+      "post": {
+        "tags": ["Customizations"],
+        "summary": "Batch-fetch customizations, unlocked IDs, and linked accounts for up to 100 users",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["user_ids"],
+                "properties": { "user_ids": { "type": "array", "maxItems": 100, "items": { "type": "integer", "format": "int64" } } }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Map of user_id to customizations" } }
+      }
+    },
+    "/v1/points/config": {
+      "get": {
+        "tags": ["Points"],
+        "summary": "Get points rewards, penalties, and configuration",
+        "responses": { "200": { "description": "Points configuration" } }
+      }
+    },
+    "/v1/points/leaderboard": {
+      "get": {
+        "tags": ["Points"],
+        "summary": "Get paginated points leaderboard",
+        "parameters": [
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 50, "maximum": 100 } }
+        ],
+        "responses": { "200": { "description": "Leaderboard entries" } }
+      }
+    },
+    "/v1/users/{id}/points": {
+      "get": {
+        "tags": ["Points"],
+        "summary": "Get user points and breakdown (private penalties shown only to self or moderator+)",
+        "security": [{}, { "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": { "200": { "description": "User points summary" } }
+      }
+    },
+    "/v1/users/points/batch": {
+      "post": {
+        "tags": ["Points"],
+        "summary": "Batch-fetch points and tier summaries for up to 100 users",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["user_ids"],
+                "properties": { "user_ids": { "type": "array", "maxItems": 100, "items": { "type": "integer", "format": "int64" } } }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Map of user_id to points summary" } }
+      }
+    },
+    "/v1/points/claim": {
+      "post": {
+        "tags": ["Points"],
+        "summary": "Claim reward/ad points or spend points idempotently using ref_id",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ref_id": { "type": "string" },
+                  "mode": { "type": "string", "enum": ["earn", "add", "spend", "deduct"], "default": "earn" },
+                  "points": { "type": "integer", "minimum": 1 }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Updated points balance" } }
+      }
+    },
+    "/v1/users/{id}/points/adjust": {
+      "post": {
+        "tags": ["Points"],
+        "summary": "Give or deduct points manually (admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["points"],
+                "properties": { "points": { "type": "integer" }, "reason": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Adjusted points summary" } }
+      }
+    },
+    "/v1/users/{id}/points/refresh": {
+      "post": {
+        "tags": ["Points"],
+        "summary": "Recalculate and refresh user points cache (moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": { "200": { "description": "Refreshed points summary" } }
+      }
+    },
+    "/v1/notifications/types": {
+      "get": {
+        "tags": ["Notifications"],
+        "summary": "List all notification types, categories, and preference keys",
+        "responses": { "200": { "description": "Supported notification types" } }
+      }
+    },
+    "/v1/notifications/unread": {
+      "get": {
+        "tags": ["Notifications"],
+        "summary": "Get total unread notifications and per-type unread counts",
+        "security": [{ "BearerAuth": [] }],
+        "responses": { "200": { "description": "Unread total and by_type map" } }
+      }
+    },
+    "/v1/notifications": {
+      "get": {
+        "tags": ["Notifications"],
+        "summary": "List in-app notifications across all or filtered types",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "type", "in": "query", "schema": { "type": "string" }, "description": "Comma-separated notification types" },
+          { "name": "unread", "in": "query", "schema": { "type": "boolean" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 30 } }
+        ],
+        "responses": { "200": { "description": "Paginated notifications + unread counts" } }
+      }
+    },
+    "/v1/notifications/{id}/read": {
+      "post": {
+        "tags": ["Notifications"],
+        "summary": "Mark a single notification as read",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": { "200": { "description": "Marked read" } }
+      }
+    },
+    "/v1/notifications/read-all": {
+      "post": {
+        "tags": ["Notifications"],
+        "summary": "Mark all (or filtered by type) notifications as read",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "type", "in": "query", "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Count of notifications marked read" } }
+      }
+    },
+    "/v1/notifications/preferences": {
+      "get": {
+        "tags": ["Notifications"],
+        "summary": "Get user notification preferences",
+        "security": [{ "BearerAuth": [] }],
+        "responses": { "200": { "description": "Notification preferences" } }
+      },
+      "patch": {
+        "tags": ["Notifications"],
+        "summary": "Update user notification preferences",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationPreferences" } } }
+        },
+        "responses": { "200": { "description": "Updated notification preferences" } }
+      }
+    },
+    "/v1/announcements": {
+      "get": {
+        "tags": ["Announcements"],
+        "summary": "List announcements for calling client (+ global)",
+        "security": [{}, { "BearerAuth": [] }],
+        "parameters": [
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["published", "draft", "archived", "all"], "default": "published" } },
+          { "name": "category", "in": "query", "schema": { "type": "string" } },
+          { "name": "include_read", "in": "query", "schema": { "type": "boolean", "default": true } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20 } }
+        ],
+        "responses": { "200": { "description": "Announcements list and unread count" } }
+      },
+      "post": {
+        "tags": ["Announcements"],
+        "summary": "Create announcement (client owner or super_admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["title", "short_description", "full_content"],
+                "properties": {
+                  "global": { "type": "boolean", "default": false },
+                  "title": { "type": "string" },
+                  "short_description": { "type": "string" },
+                  "full_content": { "type": "string" },
+                  "category": { "type": "string", "default": "general" },
+                  "priority": { "type": "integer", "default": 0 },
+                  "target_roles": { "type": "array", "items": { "type": "string" } },
+                  "pinned": { "type": "boolean", "default": false },
+                  "featured": { "type": "boolean", "default": false },
+                  "publish": { "type": "boolean", "default": false },
+                  "expires_at": { "type": "string", "format": "date-time", "nullable": true }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "201": { "description": "Announcement created" } }
+      }
+    },
+    "/v1/announcements/unread-count": {
+      "get": {
+        "tags": ["Announcements"],
+        "summary": "Get unread announcement count for authenticated user",
+        "security": [{ "BearerAuth": [] }],
+        "responses": { "200": { "description": "Unread count" } }
+      }
+    },
+    "/v1/announcements/{id}": {
+      "get": {
+        "tags": ["Announcements"],
+        "summary": "Get announcement details and increment view_count",
+        "security": [{}, { "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": { "200": { "description": "Announcement details" } }
+      },
+      "patch": {
+        "tags": ["Announcements"],
+        "summary": "Update announcement",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object" } } }
+        },
+        "responses": { "200": { "description": "Updated announcement" } }
+      },
+      "delete": {
+        "tags": ["Announcements"],
+        "summary": "Delete announcement and orphaned notifications",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": { "200": { "description": "Deleted" } }
+      }
+    },
+    "/v1/announcements/{id}/view": {
+      "post": {
+        "tags": ["Announcements"],
+        "summary": "Record an announcement view",
+        "security": [{}, { "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": { "200": { "description": "View recorded" } }
+      }
+    },
+    "/v1/announcements/{id}/read": {
+      "post": {
+        "tags": ["Announcements"],
+        "summary": "Mark an announcement as read",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": { "200": { "description": "Marked read" } }
+      }
+    },
+    "/v1/announcements/{id}/publish": {
+      "post": {
+        "tags": ["Announcements"],
+        "summary": "Publish announcement and broadcast notifications",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": { "200": { "description": "Published" } }
+      }
+    },
+    "/v1/announcements/{id}/archive": {
+      "post": {
+        "tags": ["Announcements"],
+        "summary": "Archive announcement",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": { "200": { "description": "Archived" } }
+      }
+    },
+    "/v1/announcements/{id}/analytics": {
+      "get": {
+        "tags": ["Announcements"],
+        "summary": "Get announcement views and read analytics",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": { "200": { "description": "Announcement analytics" } }
+      }
+    },
+    "/v1/ops/stats": {
+      "get": {
+        "tags": ["Ops"],
+        "summary": "Get system-wide counts",
+        "responses": { "200": { "description": "System statistics" } }
+      }
+    },
+    "/v1/ops/settings": {
+      "get": {
+        "tags": ["Ops"],
+        "summary": "Read all runtime system_settings (super_admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "responses": { "200": { "description": "Runtime settings map" } }
+      },
+      "patch": {
+        "tags": ["Ops"],
+        "summary": "Update runtime system_settings and invalidate cache (super_admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "example": { "decorations_enabled": true, "rate_limit_comments_per_minute": 5 }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Updated runtime settings" } }
+      }
+    },
+    "/v1/ops/media-mappings": {
+      "post": {
+        "tags": ["Ops"],
+        "summary": "Batch-upsert cross-provider media mappings (admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["mappings"],
+                "properties": {
+                  "mappings": {
+                    "type": "array",
+                    "maxItems": 2000,
+                    "items": {
+                      "type": "object",
+                      "required": ["canonical_key", "provider", "external_id"],
+                      "properties": {
+                        "canonical_key": { "type": "string", "example": "anime:mal:21" },
+                        "provider": { "type": "string", "enum": ["anilist", "mal", "simkl"] },
+                        "external_id": { "type": "string", "example": "21" },
+                        "scope": { "type": "string", "default": "" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Mappings applied" } }
+      }
+    },
+    "/v1/ops/backup/comments": {
+      "get": {
+        "tags": ["Ops"],
+        "summary": "Export all comments as RFC 4180 CSV",
+        "security": [{ "BackupToken": [] }, { "BearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "CSV file download",
+            "content": { "text/csv": { "schema": { "type": "string" } } }
+          },
+          "401": { "description": "Unauthorized" }
+        }
+      }
+    }
+  }
+}

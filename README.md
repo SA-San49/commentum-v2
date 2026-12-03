@@ -1,616 +1,105 @@
-# Commentum v2 - Comment Backend API Service
+# Commentum
 
-**🎯 IMPORTANT: This is a BACKEND API SERVICE for apps to integrate with, NOT a standalone application to deploy or fork.**
+Cross-provider comments, votes, moderation, points, profile customizations, in-app notifications, and announcements API for anime and manga apps (AniList, MyAnimeList, and SIMKL).
 
----
+## Features
 
-## What is Commentum v2?
+- **Unified Cross-Provider Identity**: Link AniList, MyAnimeList, and SIMKL under one user profile while mapping media IDs across providers.
+- **Threaded Comments & Reactions**: Nested replies with lazy loading, spoiler/episode/chapter tags, edit history, upvote/downvote scoring, and on-demand translation.
+- **Moderation & Safety**: Comment reporting queue, pin/lock controls, warnings, timed or permanent mutes/bans, role hierarchy, and audit logs.
+- **Points & Customizations**: Server-driven points progression, claimable rewards, leaderboard, and unlockable avatar decorations, banners, and nameplates.
+- **Notifications & Announcements**: In-app notification inbox, unread counts, user preferences, and announcements.
+- **Simple `X-Api-Token` Access**: Uses a string `api_token` (`cmt_...`). When `API_TOKEN` is set, requests without `X-Api-Token` automatically work using that token; Discord, FCM push, and Dantotsu sync stay disabled unless enabled in `.env`.
 
-Commentum v2 is a **production-ready comment system backend** that provides API endpoints for apps to integrate comment functionality. It's built on Supabase Edge Functions and designed for applications using AniList, MyAnimeList (MAL), SIMKL, or custom platforms.
+## Direct Hosting (Zero Docker — ~17 MB Binary)
 
-**Use this backend service to add comprehensive comment features to your existing apps.**
+Commentum compiles to a single static binary with **no Docker or runtime overhead**.
 
----
-
-## 🚀 Core Purpose
-
-Commentum v2 serves as a **centralized comment infrastructure** that multiple applications can consume via REST API:
-
-- ✅ Your anime/manga apps can use it for comments
-- ✅ Your movie/TV apps can use it for discussions
-- ✅ Any app can integrate comment functionality without building it from scratch
-
-**This is NOT:**
-- ❌ A standalone comment website
-- ❌ A frontend application
-- ❌ Something you "fork and deploy"
-- ❌ A user-facing service
-
-**This IS:**
-- ✅ A backend API service
-- ✅ For apps to integrate with via API calls
-- ✅ A reusable comment infrastructure
-- ✅ Centralized moderation and content management
-
----
-
-## 🎯 How It Works
-
-### For App Developers
-
-1. **Your App** makes API calls to Commentum v2 endpoints
-2. **Commentum v2** processes and stores comment data
-3. **Your App** displays comments to users
-4. **Commentum v2** handles moderation, voting, reporting, etc.
-
-```
-┌─────────────┐           API           ┌───────────────┐
-│   Your App  │ ◄─────────────────────► │ Commentum v2  │
-│ (Frontend)  │                         │ (Backend API) │
-└─────────────┘                         └───────────────┘
-      │                                       │
-      │ Displays                              │ Stores &
-      │ Comments                              │ Moderates
-      ▼                                       ▼
-   Users                                PostgreSQL DB
-```
-
-### Integration Example
-
-Your app makes simple HTTP requests:
-
-```javascript
-// Create a comment from your app
-const response = await fetch('http://anymex.duckdns.org:8000/functions/v1/comments', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    action: 'create',
-    client_type: 'anilist',  // Your platform
-    user_info: {
-      user_id: currentUser.id,
-      username: currentUser.name,
-      avatar: currentUser.avatar
-    },
-    media_info: {
-      media_id: animeId,
-      type: 'anime',
-      title: animeTitle,
-      year: animeYear,
-      poster: animePoster
-    },
-    content: userComment
-  })
-});
-
-// Get comments for a media
-const comments = await fetch(
-  `http://anymex.duckdns.org:8000/functions/v1/media?media_id=${animeId}&client_type=anilist`
-).then(r => r.json());
-
-// Vote on a comment
-const voteResponse = await fetch('http://anymex.duckdns.org:8000/functions/v1/votes', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    comment_id: commentId,
-    user_info: {
-      user_id: currentUser.id,
-      username: currentUser.name
-    },
-    vote_type: 'upvote'
-  })
-});
-```
-
----
-
-## ✨ Features Provided by This Backend
-
-### Core Comment Features
-- **Nested Comments**: Threaded discussions with configurable depth
-- **Real-time Voting**: Upvote/downvote system
-- **User Reports**: Content reporting and moderation queue
-- **Edit & Delete**: Full comment lifecycle management
-- **Auto-fetched Metadata**: User & media info from platform APIs
-
-### Advanced Moderation
-- **Pin Comments**: Highlight important discussions
-- **Lock Threads**: Freeze comment threads when needed
-- **User Warnings**: Multi-level warning system
-- **User Muting**: Temporary comment restrictions
-- **User Banning**: Permanent comment blocking
-- **Shadow Banning**: Hidden comment restrictions
-
-### Platform Support
-- **AniList**: GraphQL API integration
-- **MyAnimeList**: REST API integration
-- **SIMKL**: REST API integration
-- **Other**: Custom platform support
-- **Other**: Custom platform support
-
-### Security & Reliability
-- **Rate Limiting**: Configurable limits per user
-- **Content Filtering**: Banned keyword detection
-- **Row Level Security**: Database-level access control
-- **Audit Logging**: Complete action history
-- **Discord Notifications**: Optional moderation alerts
-
----
-
-## 📚 API Documentation
-
-### Quick Start
-
-**Base URL**: `http://anymex.duckdns.org:8000/functions/v1/`
-
-**🔑 NO API KEYS REQUIRED** - Open system design
-
-**Core Endpoints**:
-
-| Endpoint | Purpose | Auth Required |
-|----------|---------|---------------|
-| `/comments` | Create, edit, delete comments | Edit/delete only |
-| `/votes` | Upvote/downvote comments | ❌ No |
-| `/media` | Get comments for media | ❌ No |
-| `/reports` | Report and manage content | Admin only |
-| `/moderation` | Admin moderation actions | ✅ Yes |
-| `/users` | Get user roles | ❌ No |
-| `/discord` | Discord bot integration | ✅ Yes |
-
-**Quick Examples**:
+### 1. Build the Linux binary
 
 ```bash
-# Create comment (no auth needed)
-curl -X POST "https://your-project.supabase.co/functions/v1/comments" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "action": "create",
-    "client_type": "anilist",
-    "user_info": {
-      "user_id": "12345",
-      "username": "TestUser",
-      "avatar": "https://example.com/avatar.jpg"
-    },
-    "media_info": {
-      "media_id": "6789",
-      "type": "anime",
-      "title": "Attack on Titan",
-      "year": 2013,
-      "poster": "https://example.com/poster.jpg"
-    },
-    "content": "Great episode!"
-  }'
-
-# Get comments (no auth needed)
-curl "https://your-project.supabase.co/functions/v1/media?media_id=6789&client_type=anilist&limit=10"
-
-# Vote on comment (no auth needed)
-curl -X POST "https://your-project.supabase.co/functions/v1/votes" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "comment_id": 123,
-    "user_info": {
-      "user_id": "12345",
-      "username": "TestUser"
-    },
-    "vote_type": "upvote"
-  }'
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o commentum ./cmd/api
 ```
 
-### Full Documentation
+### 2. Create a fresh PostgreSQL database & apply migrations
 
-📖 **[Complete API Reference](./docs/COMPLETE_API_REFERENCE.md)** - Comprehensive documentation for all endpoints
-
-📖 **[Quick Start Guide](./docs/QUICK_START.md)** - 5-minute integration guide
-
-📖 **[Database Schema](./docs/DATABASE_SCHEMA.md)** - Database structure reference
-
----
-
-## 🛠️ For Backend Developers
-
-### Deploy Your Own Instance
-
-If you want to deploy Commentum v2 for your own apps:
-
-**Prerequisites**:
-- Supabase account and project
-- Optional: Platform API credentials (for user/media info fetching)
-
-**Setup Steps**:
-
-1. **Clone this repository**
-   ```bash
-   git clone https://github.com/commentum/commentum-v2.git
-   cd commentum-v2
-   ```
-
-2. **Apply database migrations**
-   ```bash
-   supabase db push
-   ```
-
-3. **Deploy Edge Functions**
-   ```bash
-   supabase functions deploy .
-   ```
-
-4. **Configure environment variables** (in Supabase Dashboard):
-   ```
-   SUPABASE_URL=your_supabase_url
-   SUPABASE_SERVICE_ROLE_KEY=your_service_role_key
-   ```
-
-5. **Optional: Configure platform API keys**
-   ```
-   MYANIMELIST_CLIENT_ID=your_mal_client_id
-   SIMKL_CLIENT_ID=your_simkl_client_id
-   ```
-
-**That's it!** Your backend is now ready for apps to integrate.
-
-### Configuration
-
-All settings are stored in the database `config` table and can be updated without code changes:
-
-```sql
--- Update comment length limit
-UPDATE config SET value = '5000' WHERE key = 'max_comment_length';
-
--- Add moderators
-UPDATE config SET value = '[123, 456, 789]' WHERE key = 'moderator_users';
-
--- Enable/disable features
-UPDATE config SET value = 'true' WHERE key = 'voting_enabled';
-UPDATE config SET value = 'true' WHERE key = 'reporting_enabled';
+```bash
+createdb commentum
+for f in migrations/*.sql; do psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"; done
 ```
 
----
+### 3. Configure `.env`
 
-## 🎯 Usage Scenarios
-
-### 1. AniList App Integration
-
-Your AniList-based app can add comments:
-
-```javascript
-// User creates a comment on anime page
-await createComment({
-  client_type: 'anilist',
-  user_id: currentUser.id,
-  media_id: animeId,
-  content: commentText
-});
-
-// Display comments on anime page
-const comments = await getComments(animeId, 'anilist');
-renderComments(comments);
+```bash
+cp .env.example .env
+# Set DATABASE_URL, JWT_SECRET (16+ chars), and API_TOKEN (cmt_...)
 ```
 
-### 2. Multi-Platform App
+### 4. Run with systemd + Caddy (Automatic HTTPS)
 
-One backend serves multiple platforms:
+Install [`deploy/commentum.service`](deploy/commentum.service) to `/etc/systemd/system/commentum.service`:
 
-```javascript
-// Platform-specific comment retrieval
-const anilistComments = await getComments(animeId, 'anilist');
-const malComments = await getComments(animeId, 'myanimelist');
-const simklComments = await getComments(animeId, 'simkl');
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now commentum
 ```
 
-### 3. Content Aggregator
+Use [`Caddyfile`](Caddyfile) for automatic HTTPS (`commentum.duckdns.org` -> `127.0.0.1:8090`):
 
-Use Commentum v2 as a unified comment backend:
-
-```javascript
-// Your aggregator app shows comments from different sources
-const unifiedComments = await Promise.all([
-  getComments(item.anilistId, 'anilist'),
-  getComments(item.malId, 'myanimelist')
-]);
-```
-
----
-
-## 🔧 Moderation & Management
-
-### Admin Actions
-
-Admins can moderate content via API:
-
-```javascript
-// Pin important comment
-await moderateComment({
-  action: 'pin_comment',
-  comment_id: 123,
-  moderator_info: {
-    user_id: adminId,
-    username: 'AdminUser'
-  },
-  reason: 'Official announcement'
-});
-
-// Lock problematic thread
-await moderateComment({
-  action: 'lock_thread',
-  comment_id: 456,
-  moderator_info: {
-    user_id: adminId,
-    username: 'AdminUser'
-  },
-  reason: 'Flame war'
-});
-
-// Ban spammer
-await moderateUser({
-  action: 'ban_user',
-  target_user_id: 789,
-  moderator_info: {
-    user_id: adminId,
-    username: 'AdminUser'
-  },
-  reason: 'Repeated spam',
-  shadow_ban: true
-});
-
-// Report a comment
-await reportComment({
-  action: 'create',
-  comment_id: 123,
-  reporter_info: {
-    user_id: reporterId,
-    username: 'ReporterUser'
-  },
-  reason: 'spam',
-  notes: 'This is spam content'
-});
-```
-
-### Discord Bot Integration
-
-Optional Discord bot for real-time moderation:
-
-📖 **[Discord Setup Guide](./docs/DISCORD_SETUP.md)**
-
-Features:
-- Real-time comment notifications
-- Moderation commands in Discord
-- Report alerts
-- Statistics dashboard
-
----
-
-## 📊 Architecture
-
-### Backend Stack
-
-- **Platform**: Supabase (PostgreSQL + Edge Functions)
-- **Language**: TypeScript / Deno
-- **Database**: PostgreSQL with RLS
-- **Caching**: Database-level optimization
-- **API**: RESTful endpoints
-
-### Database Schema
-
-Two-table design for simplicity and performance:
-
-- **`comments`**: All comment data and metadata
-- **`config`**: System configuration and settings
-- **`discord_users`**: Discord bot integration
-- **`discord_notifications`**: Notification tracking
-
-📖 **[Database Schema Documentation](./docs/DATABASE_SCHEMA.md)**
-
-### Edge Functions
-
-- `/comments` - Comment CRUD operations
-- `/votes` - Voting system
-- `/reports` - Reporting and moderation queue
-- `/moderation` - Advanced moderation actions
-- `/media` - Comment retrieval and pagination
-- `/users` - User role management
-- `/discord` - Discord bot integration
-- `/shared` - Common utilities and auth
-
----
-
-## 🔐 Authentication Model
-
-### Open System Design
-
-**Key Principle**: Most operations don't require authentication
-
-**No Auth Required**:
-- ✅ Creating comments
-- ✅ Reading comments
-- ✅ Voting
-- ✅ Deleting own comments (user_id match only)
-- ✅ Getting user roles
-
-**Auth Required**:
-- 🔑 Editing comments (user_id match only)
-- 🔑 Admin actions (role verification only)
-- 🔑 Report resolution (admin only)
-
-### User Information Provided by Frontend
-
-The system trusts the frontend to provide user information:
-
-```json
-{
-  "user_info": {
-    "user_id": "12345",
-    "username": "TestUser",
-    "avatar": "https://example.com/avatar.jpg"
-  }
+```caddyfile
+commentum.duckdns.org {
+	encode gzip
+	reverse_proxy 127.0.0.1:8090
 }
 ```
 
-### Admin/Moderator Verification
+> If your VPS already runs Caddy/Nginx on ports `80`/`443` for another service, add that `reverse_proxy 127.0.0.1:8090` block to your existing Caddy/Nginx config instead of running a second proxy.
 
-Admin and moderator actions are verified against database-stored role lists:
+### Automated GitHub Actions Deploy (`v3` branch)
 
-```json
-{
-  "moderator_info": {
-    "user_id": "12345",
-    "username": "ModeratorUser"
-  }
-}
-```
+Pushing to branch `v3` (or triggering manually) runs [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml), which tests/builds the static Linux binary, sets up an isolated PostgreSQL cluster on `127.0.0.1:5433` (separate from v2), applies `migrations/*.sql`, restarts `commentum.service` on `:8090`, and configures `commentum.duckdns.org` in Caddy for HTTPS.
 
-The system checks if the user_id is in the moderator_users, admin_users, or super_admin_users config lists.
+Verify:
+- Health check: `http://localhost:8090/health`
+- Interactive API docs: `http://localhost:8090/docs`
+- OpenAPI spec: `http://localhost:8090/openapi.json`
 
----
+## Authentication
 
-## ⚙️ Configuration Options
+1. **API Token (`X-Api-Token`)**:
+   - String token (`cmt_...`, stored in `clients.api_token`).
+   - Passing `X-Api-Token` is **optional** when `API_TOKEN` is configured in `.env`: requests without `X-Api-Token` automatically use `API_TOKEN`.
+2. **User Sessions (`Bearer` JWT)**:
+   - Apps authenticate users client-side against AniList, MAL, or SIMKL and send the tracker token(s) to `POST /v1/auth/login`.
+   - Commentum returns a short-lived `access_token` (JWT) + rotating `refresh_token`.
+   - Protected routes use `Authorization: Bearer <access_token>`; refresh via `POST /v1/auth/refresh`.
 
-All settings stored in database `config` table:
+## Key Environment Variables
 
-| Key | Type | Default | Description |
-|-----|------|----------|-------------|
-| `max_comment_length` | INTEGER | 10000 | Maximum comment characters |
-| `max_nesting_level` | INTEGER | 10 | Maximum reply depth |
-| `system_enabled` | BOOLEAN | true | Master system toggle |
-| `voting_enabled` | BOOLEAN | true | Enable voting system |
-| `reporting_enabled` | BOOLEAN | true | Enable reporting |
-| `rate_limit_comments_per_hour` | INTEGER | 30 | Comment rate limit |
-| `rate_limit_votes_per_hour` | INTEGER | 100 | Vote rate limit |
-| `banned_keywords` | JSON | [] | Prohibited keywords |
-| `super_admin_users` | JSON | [] | Super admin IDs |
-| `moderator_users` | JSON | [] | Moderator IDs |
-| `admin_users` | JSON | [] | Admin IDs |
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `8090` | HTTP listen port |
+| `DOMAIN` | `commentum.duckdns.org` | Domain for automatic HTTPS in [`Caddyfile`](Caddyfile) |
+| `DATABASE_URL` | *(required)* | PostgreSQL connection string |
+| `JWT_SECRET` | *(required)* | HS256 signing secret (16+ chars) |
+| `API_TOKEN` | auto-generated `cmt_...` | Public `X-Api-Token` string used when requests omit the `X-Api-Token` header |
+| `ANILIST_CLIENT_ID` / `AL_CLIENT_SECRET` | `""` | AniList client config |
+| `MYANIMELIST_CLIENT_ID` / `MAL_CLIENT_SECRET` | `""` | MyAnimeList client config |
+| `SIMKL_CLIENT_ID` / `SIMKL_CLIENT_SECRET` | `""` | SIMKL client config |
+| `DISCORD_ENABLED` | `true` (when keys set) | Enable/disable Discord interactions & sync routes |
+| `FCM_ENABLED` | `true` (when keys set) | Enable/disable Firebase Cloud Messaging push & `/v1/notifications/devices` |
+| `DANTOTSU_SYNC_ENABLED` | `true` | Enable/disable 2-way Dantotsu comment sync |
+| `BACKUP_TOKEN` | `""` | Static `X-Backup-Token` for `GET /v1/ops/backup/comments` |
 
----
+## Database Migrations
 
-## 🚦 Rate Limiting
-
-Per-user rate limits (configurable):
-
-- **Comments**: 30 per hour
-- **Votes**: 100 per hour
-- **Reports**: 10 per hour
-
-When rate limited: Returns `429 Too Many Requests`
-
----
-
-## 📈 Performance
-
-### Optimizations
-
-- **Database Indexes**: All major query paths indexed
-- **Pagination**: Efficient result limiting
-- **JSON Operations**: JSONB for performance
-- **RLS Policies**: Security at database level
-- **Connection Pooling**: Supabase built-in pooling
-
-### Scalability
-
-- **Edge Functions**: Auto-scaling infrastructure
-- **Database**: PostgreSQL with connection pooling
-- **Caching**: Database query optimization
-- **Horizontal Scaling**: Multiple Supabase projects possible
-
----
-
-## 🔒 Security Features
-
-- **Row Level Security**: Database-level access control
-- **Token Verification**: Platform API validation
-- **Rate Limiting**: Abuse prevention
-- **Content Filtering**: Banned keyword detection
-- **IP Tracking**: Optional IP logging
-- **Audit Logging**: Complete action history
-- **Shadow Banning**: Hidden content restrictions
-
----
-
-## 🌐 Multi-Tenancy
-
-### Using This Backend for Multiple Apps
-
-Commentum v2 supports multiple apps via `client_type`:
-
-```javascript
-// App A uses anilist client type
-await createComment({ client_type: 'anilist', ... });
-
-// App B uses myanimelist client type
-await createComment({ client_type: 'myanimelist', ... });
-
-// App C uses custom client type
-await createComment({ client_type: 'other', ... });
-```
-
-Each `client_type` has isolated comment spaces.
-
----
-
-## 📱 Client Integration
-
-### Recommended Client Libraries
-
-You can use any HTTP client to integrate:
-
-- **JavaScript**: `fetch` API, axios
-- **React**: Custom hooks using fetch
-- **Vue**: Axios or fetch wrappers
-- **Mobile**: HTTP libraries (AFNetworking, Retrofit, etc.)
-- **Backend**: Any HTTP client library
-
-### Example: React Hook
-
-```javascript
-import { useState, useEffect } from 'react';
-
-function useComments(mediaId, clientType) {
-  const [comments, setComments] = useState([]);
-
-  useEffect(() => {
-    fetch(
-      `https://your-project.supabase.co/functions/v1/media?media_id=${mediaId}&client_type=${clientType}`
-    )
-      .then(r => r.json())
-      .then(data => setComments(data.comments));
-  }, [mediaId, clientType]);
-
-  return comments;
-}
-```
-
----
-
-## 🆘 Support & Resources
-
-### Documentation
-
-- 📖 **[Complete API Reference](./docs/COMPLETE_API_REFERENCE.md)**
-- 📖 **[Quick Start Guide](./docs/QUICK_START.md)**
-- 📖 **[Database Schema](./docs/DATABASE_SCHEMA.md)**
-- 📖 **[Discord Setup](./docs/DISCORD_SETUP.md)**
-- 📖 **[Deployment Guide](./docs/DEPLOYMENT.md)**
-
-### External APIs
-
-- **Supabase**: https://supabase.com
-- **AniList API**: https://anilist.gitbook.io/anilist-apiv2-docs/
-- **MyAnimeList API**: https://myanimelist.net/apiconfig/references/api/v2
-- **SIMKL API**: https://simkl.docs.apiary.io/
-
-### Getting Help
-
-- **GitHub Issues**: Report bugs and feature requests
-- **Documentation**: Check docs folder first
-- **API Testing**: Use the provided Supabase project
-
----
-
-## 📄 License
-
-This project is licensed under the MIT License - see the LICENSE file for details.
-
----
-
-**Ready to integrate?** Start with the [Quick Start Guide](./docs/QUICK_START.md) 🚀
+Schema files live in [`migrations/`](migrations) and run in order:
+- `001_users_and_clients.sql` — Unified users, linked tracker accounts, clients, sessions
+- `002_comments_and_votes.sql` — Media mappings, nested comments, edit history, votes, system settings
+- `003_reports_and_moderation.sql` — Reports, moderation logs, badges
+- `004_points_and_customizations.sql` — Points, rewards, catalog, unlocked cosmetics
+- `005_notifications.sql` — In-app notifications, preferences, device tokens
+- `006_announcements.sql` — Announcements, views, reads
+- `007_discord_and_ops.sql` — Optional Discord links & server configs
+- `008_dantotsu_sync.sql` — Optional 2-way Dantotsu mappings & token cache
+- `009_default_client.sql` — Nullable public client owner & `api_token` support
