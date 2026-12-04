@@ -71,7 +71,6 @@
       "LinkedTracker": {
         "type": "object",
         "properties": {
-          "tracker": { "type": "string", "enum": ["anilist", "mal", "simkl"] },
           "tracker_user_id": { "type": "string" },
           "username": { "type": "string" },
           "avatar_url": { "type": "string", "nullable": true },

@@ -156,7 +156,6 @@ func (h *MediaHandler) GetComments(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":             true,
-		"tracker":             provider,
 		"media_ids":           mediaIDs,
 		"merged":              res.Merged,
 		"decorations_enabled": db.BoolFlag(cfg.DecorationsEnabled),

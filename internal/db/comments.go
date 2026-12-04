@@ -612,7 +612,7 @@ type MediaCommentsQuery struct {
 
 type MediaCommentsResult struct {
 	MediaID    *int64            `json:"-"`
-	Tracker    string            `json:"tracker"`
+	Tracker    string            `json:"-"`
 	MediaIDs   map[string]string `json:"media_ids"`
 	Merged     BoolFlag          `json:"merged"`
 	Comments   []*Comment        `json:"comments"`

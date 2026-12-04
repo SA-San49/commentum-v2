@@ -20,7 +20,7 @@ var (
 )
 
 type LinkedProvider struct {
-	Provider       string    `json:"tracker"`
+	Provider       string    `json:"-"`
 	ProviderUserID string    `json:"tracker_user_id"`
 	Username       string    `json:"username"`
 	AvatarURL      *string   `json:"avatar_url,omitempty"`
