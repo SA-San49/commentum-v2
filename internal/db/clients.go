@@ -218,7 +218,7 @@ type CreateAppParams struct {
 // CreateAppByAdmin registers an app with a Discord-style api_token and promotes any regular user owner to app_owner.
 func CreateAppByAdmin(ctx context.Context, pool *pgxpool.Pool, p CreateAppParams) (*Client, error) {
 	if p.RateLimitRPM <= 0 {
-		p.RateLimitRPM = 120
+		p.RateLimitRPM = 10000
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {

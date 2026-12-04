@@ -1291,7 +1291,7 @@
                   "website_url": { "type": "string", "example": "https://anymex.vercel.app" },
                   "platform": { "type": "string", "enum": ["android", "ios", "desktop", "web", "bot", "server", "other"] },
                   "owner_user_id": { "type": "integer", "format": "int64" },
-                  "rate_limit_rpm": { "type": "integer", "default": 120 }
+                  "rate_limit_rpm": { "type": "integer", "default": 10000, "minimum": 1, "maximum": 1000000 }
                 }
               }
             }
@@ -1318,7 +1318,7 @@
                   "website_url": { "type": "string" },
                   "platform": { "type": "string", "enum": ["android", "ios", "desktop", "web", "bot", "server", "other"] },
                   "status": { "type": "string", "enum": ["pending", "active", "suspended", "revoked"] },
-                  "rate_limit_rpm": { "type": "integer", "minimum": 1, "maximum": 100000 },
+                  "rate_limit_rpm": { "type": "integer", "minimum": 1, "maximum": 1000000 },
                   "owner_user_id": { "type": "integer", "format": "int64" }
                 }
               }

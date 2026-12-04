@@ -188,8 +188,8 @@ func (h *OpsHandler) CreateApp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "owner_user_id must be a positive integer")
 		return
 	}
-	if req.RateLimitRPM < 0 || req.RateLimitRPM > 100000 {
-		writeError(w, http.StatusBadRequest, "rate_limit_rpm must be between 1 and 100000")
+	if req.RateLimitRPM < 0 || req.RateLimitRPM > 1000000 {
+		writeError(w, http.StatusBadRequest, "rate_limit_rpm must be between 1 and 1000000")
 		return
 	}
 
@@ -284,8 +284,8 @@ func (h *OpsHandler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Status = &s
 	}
-	if req.RateLimitRPM != nil && (*req.RateLimitRPM <= 0 || *req.RateLimitRPM > 100000) {
-		writeError(w, http.StatusBadRequest, "rate_limit_rpm must be between 1 and 100000")
+	if req.RateLimitRPM != nil && (*req.RateLimitRPM <= 0 || *req.RateLimitRPM > 1000000) {
+		writeError(w, http.StatusBadRequest, "rate_limit_rpm must be between 1 and 1000000")
 		return
 	}
 	if req.OwnerUserID != nil && *req.OwnerUserID <= 0 {
