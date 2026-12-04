@@ -15,20 +15,21 @@ import (
 )
 
 var (
-	ErrUnsupportedProvider = errors.New("unsupported provider (expected anilist, mal, or simkl)")
-	ErrInvalidProviderAuth = errors.New("invalid or expired provider access token")
+	ErrUnsupportedProvider = errors.New("unsupported tracker (expected anilist, mal, or simkl)")
+	ErrInvalidProviderAuth = errors.New("invalid or expired tracker access token")
 )
 
 type VerifiedAccount struct {
-	Provider       string `json:"provider"`
-	ProviderUserID string `json:"provider_user_id"`
+	Provider       string `json:"tracker"`
+	ProviderUserID string `json:"tracker_user_id"`
 	Username       string `json:"username"`
 	AvatarURL      string `json:"avatar_url,omitempty"`
 	BannerURL      string `json:"banner_url,omitempty"`
 }
 
 type TokenInput struct {
-	Provider    string `json:"provider"`
+	Tracker     string `json:"tracker"`
+	Provider    string `json:"provider,omitempty"`
 	AccessToken string `json:"access_token"`
 }
 
@@ -68,7 +69,11 @@ func (v *Verifier) VerifyAll(ctx context.Context, inputs []TokenInput) ([]Verifi
 	seen := make(map[string]struct{}, len(inputs))
 	normalized := make([]TokenInput, len(inputs))
 	for i, in := range inputs {
-		p, ok := NormalizeProvider(in.Provider)
+		raw := in.Tracker
+		if strings.TrimSpace(raw) == "" {
+			raw = in.Provider
+		}
+		p, ok := NormalizeProvider(raw)
 		if !ok {
 			return nil, ErrUnsupportedProvider
 		}
@@ -76,10 +81,10 @@ func (v *Verifier) VerifyAll(ctx context.Context, inputs []TokenInput) ([]Verifi
 			return nil, ErrInvalidProviderAuth
 		}
 		if _, dup := seen[p]; dup {
-			return nil, fmt.Errorf("duplicate provider in request: %s", p)
+			return nil, fmt.Errorf("duplicate tracker in request: %s", p)
 		}
 		seen[p] = struct{}{}
-		normalized[i] = TokenInput{Provider: p, AccessToken: strings.TrimSpace(in.AccessToken)}
+		normalized[i] = TokenInput{Tracker: p, Provider: p, AccessToken: strings.TrimSpace(in.AccessToken)}
 	}
 
 	results := make([]VerifiedAccount, len(normalized))

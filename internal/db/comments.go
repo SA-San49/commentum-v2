@@ -46,7 +46,7 @@ type Comment struct {
 	ID                int64          `json:"id"`
 	MediaID           int64          `json:"media_id"`
 	ClientID          int64          `json:"-"`
-	SourceProvider    string         `json:"client"`
+	SourceProvider    string         `json:"tracker"`
 	ParentID          *int64         `json:"parent_id,omitempty"`
 	Depth             int            `json:"depth"`
 	Content           string         `json:"content"`
@@ -167,7 +167,7 @@ type CreateCommentParams struct {
 
 func IsStaffRole(role string) bool {
 	switch role {
-	case "moderator", "admin", "super_admin", "app_owner", "owner":
+	case "moderator", "admin", "super_admin", "owner":
 		return true
 	default:
 		return false

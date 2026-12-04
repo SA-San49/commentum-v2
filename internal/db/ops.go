@@ -12,7 +12,8 @@ import (
 
 type MediaMappingInput struct {
 	CanonicalKey string `json:"canonical_key"`
-	Provider     string `json:"provider"`
+	Tracker      string `json:"tracker"`
+	Provider     string `json:"provider,omitempty"`
 	ExternalID   string `json:"external_id"`
 	Scope        string `json:"scope"`
 }
@@ -58,7 +59,11 @@ func UpsertMediaMappings(ctx context.Context, pool *pgxpool.Pool, items []MediaM
 
 	applied := 0
 	for _, it := range items {
-		p, ok := NormalizeMediaProvider(it.Provider)
+		rawTracker := it.Tracker
+		if rawTracker == "" {
+			rawTracker = it.Provider
+		}
+		p, ok := NormalizeMediaProvider(rawTracker)
 		if !ok || p == "other" || it.ExternalID == "" || it.CanonicalKey == "" {
 			continue
 		}
@@ -118,7 +123,7 @@ type BackupCommentRow struct {
 	UserID           int64      `json:"user_id"`
 	Username         string     `json:"username"`
 	ClientID         int64      `json:"client_id"`
-	SourceProvider   string     `json:"client"`
+	SourceProvider   string     `json:"tracker"`
 	ParentID         *int64     `json:"parent_id"`
 	Depth            int        `json:"depth"`
 	Content          string     `json:"content"`

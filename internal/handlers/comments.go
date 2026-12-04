@@ -34,6 +34,7 @@ func NewCommentsHandler(pool *pgxpool.Pool, settings *db.SettingsStore, translat
 }
 
 type createCommentRequest struct {
+	Tracker  string   `json:"tracker"`
 	Provider string   `json:"provider"`
 	MediaID  string   `json:"media_id"`
 	Scope    string   `json:"scope"`
@@ -70,7 +71,11 @@ func (h *CommentsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	provider, ok := db.NormalizeMediaProvider(req.Provider)
+	rawTracker := req.Tracker
+	if strings.TrimSpace(rawTracker) == "" {
+		rawTracker = req.Provider
+	}
+	provider, ok := db.NormalizeMediaProvider(rawTracker)
 	if !ok {
 		writeError(w, http.StatusBadRequest, db.ErrUnsupportedMediaProvider.Error())
 		return

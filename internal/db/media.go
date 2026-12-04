@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var ErrUnsupportedMediaProvider = errors.New("unsupported media provider (expected anilist, mal, simkl, or other)")
+var ErrUnsupportedMediaProvider = errors.New("unsupported media tracker (expected anilist, mal, simkl, or other)")
 
 func NormalizeMediaProvider(p string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(p)) {

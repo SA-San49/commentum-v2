@@ -27,7 +27,11 @@ func NewMediaHandler(pool *pgxpool.Pool, settings *db.SettingsStore, dan *dantot
 
 // GetComments returns the nested comment thread for a media item across cross-mapped providers.
 func (h *MediaHandler) GetComments(w http.ResponseWriter, r *http.Request) {
-	provider, ok := db.NormalizeMediaProvider(r.PathValue("provider"))
+	rawTracker := r.PathValue("tracker")
+	if strings.TrimSpace(rawTracker) == "" {
+		rawTracker = r.PathValue("provider")
+	}
+	provider, ok := db.NormalizeMediaProvider(rawTracker)
 	if !ok {
 		writeError(w, http.StatusBadRequest, db.ErrUnsupportedMediaProvider.Error())
 		return

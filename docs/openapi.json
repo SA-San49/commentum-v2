@@ -60,19 +60,19 @@
           "success": { "type": "boolean", "example": true }
         }
       },
-      "ProviderTokenInput": {
+      "TrackerTokenInput": {
         "type": "object",
-        "required": ["provider", "access_token"],
+        "required": ["tracker", "access_token"],
         "properties": {
-          "provider": { "type": "string", "enum": ["anilist", "mal", "myanimelist", "simkl"] },
+          "tracker": { "type": "string", "enum": ["anilist", "mal", "myanimelist", "simkl"] },
           "access_token": { "type": "string" }
         }
       },
-      "LinkedProvider": {
+      "LinkedTracker": {
         "type": "object",
         "properties": {
-          "provider": { "type": "string", "enum": ["anilist", "mal", "simkl"] },
-          "provider_user_id": { "type": "string" },
+          "tracker": { "type": "string", "enum": ["anilist", "mal", "simkl"] },
+          "tracker_user_id": { "type": "string" },
           "username": { "type": "string" },
           "avatar_url": { "type": "string", "nullable": true },
           "banner_url": { "type": "string", "nullable": true },
@@ -108,13 +108,13 @@
           "username": { "type": "string" },
           "avatar_url": { "type": "string", "nullable": true },
           "banner_url": { "type": "string", "nullable": true },
-          "primary_provider": { "type": "string", "enum": ["anilist", "mal", "simkl"] },
-          "role": { "type": "string", "enum": ["user", "moderator", "admin", "super_admin", "app_owner", "owner"] },
+          "primary_tracker": { "type": "string", "enum": ["anilist", "mal", "simkl"] },
+          "role": { "type": "string", "enum": ["user", "app_owner", "moderator", "admin", "super_admin", "owner"] },
           "restrictions": { "$ref": "#/components/schemas/Restrictions" },
           "customizations": { "$ref": "#/components/schemas/Customizations" },
           "linked_accounts": {
             "type": "object",
-            "additionalProperties": { "$ref": "#/components/schemas/LinkedProvider" }
+            "additionalProperties": { "$ref": "#/components/schemas/LinkedTracker" }
           },
           "created_at": { "type": "string", "format": "date-time" },
           "updated_at": { "type": "string", "format": "date-time" }
@@ -146,7 +146,7 @@
           "badges": { "type": "array", "items": { "$ref": "#/components/schemas/Badge" } },
           "linked_accounts": {
             "type": "object",
-            "additionalProperties": { "$ref": "#/components/schemas/LinkedProvider" }
+            "additionalProperties": { "$ref": "#/components/schemas/LinkedTracker" }
           }
         }
       },
@@ -155,7 +155,7 @@
         "properties": {
           "id": { "type": "integer", "format": "int64" },
           "media_id": { "type": "integer", "format": "int64" },
-          "client": { "type": "string", "enum": ["anilist", "mal", "simkl"], "example": "anilist" },
+          "tracker": { "type": "string", "enum": ["anilist", "mal", "simkl"], "example": "anilist" },
           "parent_id": { "type": "integer", "format": "int64", "nullable": true },
           "depth": { "type": "integer" },
           "content": { "type": "string" },
@@ -292,19 +292,23 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "provider": { "type": "string", "enum": ["anilist", "mal", "myanimelist", "simkl"] },
-                  "access_token": { "type": "string" },
-                  "tokens": { "type": "array", "items": { "$ref": "#/components/schemas/ProviderTokenInput" } }
-                }
+                "oneOf": [
+                  { "$ref": "#/components/schemas/TrackerTokenInput" },
+                  {
+                    "type": "object",
+                    "required": ["tokens"],
+                    "properties": {
+                      "tokens": { "type": "array", "minItems": 1, "items": { "$ref": "#/components/schemas/TrackerTokenInput" } }
+                    }
+                  }
+                ]
               }
             }
           }
         },
         "responses": {
           "200": { "description": "Returns access_token (JWT), refresh_token, and unified user profile" },
-          "401": { "description": "Invalid provider token" },
+          "401": { "description": "Invalid tracker token" },
           "409": { "description": "Supplied tokens belong to different existing accounts" }
         }
       }
@@ -360,44 +364,44 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/ProviderTokenInput" }
+              "schema": { "$ref": "#/components/schemas/TrackerTokenInput" }
             }
           }
         },
         "responses": {
           "200": { "description": "Updated user profile with linked account" },
-          "409": { "description": "Provider account already linked to another user" }
+          "409": { "description": "Tracker account already linked to another user" }
         }
       }
     },
-    "/v1/auth/link/{provider}": {
+    "/v1/auth/link/{tracker}": {
       "delete": {
         "tags": ["Auth"],
-        "summary": "Unlink a secondary provider account",
+        "summary": "Unlink a secondary tracker account",
         "security": [{ "BearerAuth": [] }],
         "parameters": [
-          { "name": "provider", "in": "path", "required": true, "schema": { "type": "string", "enum": ["anilist", "mal", "myanimelist", "simkl"] } }
+          { "name": "tracker", "in": "path", "required": true, "schema": { "type": "string", "enum": ["anilist", "mal", "myanimelist", "simkl"] } }
         ],
         "responses": {
           "200": { "description": "Updated user profile" },
-          "400": { "description": "Cannot unlink primary provider" },
-          "404": { "description": "Provider not linked" }
+          "400": { "description": "Cannot unlink primary tracker" },
+          "404": { "description": "Tracker not linked" }
         }
       }
     },
-    "/v1/media/{provider}/{media_id}/comments": {
+    "/v1/media/{tracker}/{media_id}/comments": {
       "get": {
         "tags": ["Media"],
-        "summary": "Get top-level comments for a media item with reply_count (supports cross-provider merging)",
+        "summary": "Get top-level comments for a media item with reply_count (supports cross-tracker merging)",
         "security": [{}, { "BearerAuth": [] }],
         "parameters": [
-          { "name": "provider", "in": "path", "required": true, "schema": { "type": "string", "enum": ["anilist", "mal", "simkl", "other"], "default": "anilist" }, "example": "anilist" },
+          { "name": "tracker", "in": "path", "required": true, "schema": { "type": "string", "enum": ["anilist", "mal", "simkl", "other"], "default": "anilist" }, "example": "anilist" },
           { "name": "media_id", "in": "path", "required": true, "schema": { "type": "string", "default": "21" }, "example": "21" },
           { "name": "scope", "in": "query", "schema": { "type": "string" } },
           { "name": "sort", "in": "query", "schema": { "type": "string", "enum": ["newest", "oldest", "top", "controversial"], "default": "newest" } },
           { "name": "tag", "in": "query", "schema": { "type": "integer", "minimum": 0 }, "description": "Filter by episode/chapter number" },
           { "name": "label", "in": "query", "schema": { "type": "string" }, "description": "Filter by label (e.g. general, review)" },
-          { "name": "merge", "in": "query", "schema": { "type": "boolean", "default": true }, "description": "Merge comments across mapped providers" },
+          { "name": "merge", "in": "query", "schema": { "type": "boolean", "default": true }, "description": "Merge comments across mapped trackers" },
           { "name": "page", "in": "query", "schema": { "type": "integer", "minimum": 1, "default": 1 } },
           { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } }
         ],
@@ -417,9 +421,9 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["provider", "media_id", "content"],
+                "required": ["tracker", "media_id", "content"],
                 "properties": {
-                  "provider": { "type": "string", "enum": ["anilist", "mal", "simkl", "other"] },
+                  "tracker": { "type": "string", "enum": ["anilist", "mal", "simkl", "other"] },
                   "media_id": { "type": "string" },
                   "scope": { "type": "string" },
                   "parent_id": { "type": "integer", "format": "int64", "nullable": true },
@@ -1045,7 +1049,7 @@
     "/v1/announcements": {
       "get": {
         "tags": ["Announcements"],
-        "summary": "List announcements for calling client (+ global)",
+        "summary": "List announcements for calling app (+ global)",
         "security": [{}, { "BearerAuth": [] }],
         "parameters": [
           { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["published", "draft", "archived", "all"], "default": "published" } },
@@ -1058,7 +1062,7 @@
       },
       "post": {
         "tags": ["Announcements"],
-        "summary": "Create announcement (client owner or super_admin+)",
+        "summary": "Create announcement (app_owner for own app, or super_admin+)",
         "security": [{ "BearerAuth": [] }],
         "requestBody": {
           "required": true,
@@ -1218,10 +1222,10 @@
                     "maxItems": 2000,
                     "items": {
                       "type": "object",
-                      "required": ["canonical_key", "provider", "external_id"],
+                      "required": ["canonical_key", "tracker", "external_id"],
                       "properties": {
                         "canonical_key": { "type": "string", "example": "anime:mal:21" },
-                        "provider": { "type": "string", "enum": ["anilist", "mal", "simkl"] },
+                        "tracker": { "type": "string", "enum": ["anilist", "mal", "simkl"] },
                         "external_id": { "type": "string", "example": "21" },
                         "scope": { "type": "string", "default": "" }
                       }
@@ -1247,6 +1251,82 @@
           },
           "401": { "description": "Unauthorized" }
         }
+      }
+    },
+    "/v1/ops/apps": {
+      "get": {
+        "tags": ["Ops"],
+        "summary": "List registered apps, websites, owners, and usage counts (admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["pending", "active", "suspended", "revoked"] } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1, "minimum": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200 } }
+        ],
+        "responses": { "200": { "description": "Apps registry with owner details" } }
+      },
+      "post": {
+        "tags": ["Ops"],
+        "summary": "Register an app/site, issue its X-Api-Token, and optionally assign app_owner (admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": { "type": "string", "example": "AnymeX" },
+                  "slug": { "type": "string", "example": "anymex" },
+                  "description": { "type": "string" },
+                  "website_url": { "type": "string", "example": "https://anymex.vercel.app" },
+                  "platform": { "type": "string", "enum": ["android", "ios", "desktop", "web", "bot", "server", "other"] },
+                  "owner_user_id": { "type": "integer", "format": "int64" },
+                  "rate_limit_rpm": { "type": "integer", "default": 120 }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "201": { "description": "App created with one-time api_token" } }
+      }
+    },
+    "/v1/ops/apps/{id}": {
+      "patch": {
+        "tags": ["Ops"],
+        "summary": "Update app metadata, status, rate limit, or owner (admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "description": { "type": "string" },
+                  "website_url": { "type": "string" },
+                  "platform": { "type": "string", "enum": ["android", "ios", "desktop", "web", "bot", "server", "other"] },
+                  "status": { "type": "string", "enum": ["pending", "active", "suspended", "revoked"] },
+                  "rate_limit_rpm": { "type": "integer", "minimum": 1, "maximum": 100000 },
+                  "owner_user_id": { "type": "integer", "format": "int64" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Updated app" } }
+      }
+    },
+    "/v1/ops/apps/{id}/rotate-token": {
+      "post": {
+        "tags": ["Ops"],
+        "summary": "Rotate X-Api-Token for an app (admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": { "200": { "description": "New one-time api_token returned" } }
       }
     }
   }

@@ -27,12 +27,13 @@ func NewAuthHandler(pool *pgxpool.Pool, verifier *providers.Verifier, cfg *confi
 }
 
 type loginRequest struct {
+	Tracker     string                 `json:"tracker"`
 	Provider    string                 `json:"provider"`
 	AccessToken string                 `json:"access_token"`
 	Tokens      []providers.TokenInput `json:"tokens"`
 }
 
-// Login verifies one or more provider tokens, syncs the unified user record,
+// Login verifies one or more tracker tokens, syncs the unified user record,
 // and returns a Commentum JWT + refresh token + full user profile.
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	client, ok := middleware.ClientFromContext(r.Context())
@@ -47,9 +48,13 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	inputs := collectTokenInputs(req.Provider, req.AccessToken, req.Tokens)
+	rawTracker := req.Tracker
+	if strings.TrimSpace(rawTracker) == "" {
+		rawTracker = req.Provider
+	}
+	inputs := collectTokenInputs(rawTracker, req.AccessToken, req.Tokens)
 	if len(inputs) == 0 {
-		writeError(w, http.StatusBadRequest, "provide provider + access_token or tokens[]")
+		writeError(w, http.StatusBadRequest, "provide tracker + access_token or tokens[]")
 		return
 	}
 
@@ -187,6 +192,7 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 }
 
 type linkRequest struct {
+	Tracker     string `json:"tracker"`
 	Provider    string `json:"provider"`
 	AccessToken string `json:"access_token"`
 }
@@ -204,7 +210,11 @@ func (h *AuthHandler) Link(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	verified, err := h.verifier.Verify(r.Context(), req.Provider, req.AccessToken)
+	rawTracker := req.Tracker
+	if strings.TrimSpace(rawTracker) == "" {
+		rawTracker = req.Provider
+	}
+	verified, err := h.verifier.Verify(r.Context(), rawTracker, req.AccessToken)
 	if err != nil {
 		if errors.Is(err, providers.ErrUnsupportedProvider) {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -220,7 +230,7 @@ func (h *AuthHandler) Link(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "failed to link provider")
+		writeError(w, http.StatusInternalServerError, "failed to link tracker")
 		return
 	}
 
@@ -241,13 +251,17 @@ func (h *AuthHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	provider, ok := providers.NormalizeProvider(r.PathValue("provider"))
+	rawTracker := r.PathValue("tracker")
+	if strings.TrimSpace(rawTracker) == "" {
+		rawTracker = r.PathValue("provider")
+	}
+	tracker, ok := providers.NormalizeProvider(rawTracker)
 	if !ok {
 		writeError(w, http.StatusBadRequest, providers.ErrUnsupportedProvider.Error())
 		return
 	}
 
-	updated, err := db.UnlinkProvider(r.Context(), h.pool, user.ID, provider)
+	updated, err := db.UnlinkProvider(r.Context(), h.pool, user.ID, tracker)
 	if err != nil {
 		switch {
 		case errors.Is(err, db.ErrProviderNotLinked):
@@ -255,7 +269,7 @@ func (h *AuthHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, db.ErrCannotUnlinkPrimary):
 			writeError(w, http.StatusBadRequest, err.Error())
 		default:
-			writeError(w, http.StatusInternalServerError, "failed to unlink provider")
+			writeError(w, http.StatusInternalServerError, "failed to unlink tracker")
 		}
 		return
 	}
@@ -310,11 +324,16 @@ func (h *AuthHandler) issueSessionResponse(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-func collectTokenInputs(singleProvider, singleToken string, batch []providers.TokenInput) []providers.TokenInput {
+func collectTokenInputs(singleTracker, singleToken string, batch []providers.TokenInput) []providers.TokenInput {
 	var inputs []providers.TokenInput
-	if strings.TrimSpace(singleProvider) != "" || strings.TrimSpace(singleToken) != "" {
+	if strings.TrimSpace(singleToken) != "" {
 		inputs = append(inputs, providers.TokenInput{
-			Provider:    singleProvider,
+			Tracker:     singleTracker,
+			AccessToken: singleToken,
+		})
+	} else if len(batch) == 0 && strings.TrimSpace(singleTracker) != "" {
+		inputs = append(inputs, providers.TokenInput{
+			Tracker:     singleTracker,
 			AccessToken: singleToken,
 		})
 	}

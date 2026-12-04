@@ -28,6 +28,7 @@ type Client struct {
 	Status         string    `json:"status"`
 	RateLimitRPM   int       `json:"rate_limit_rpm"`
 	AllowedOrigins []string  `json:"allowed_origins"`
+	TokenPreview   string    `json:"token_preview,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 
@@ -191,19 +192,89 @@ type ClientOwnerInfo struct {
 	Username        string                    `json:"username"`
 	AvatarURL       *string                   `json:"avatar_url,omitempty"`
 	Role            string                    `json:"role"`
-	PrimaryProvider string                    `json:"primary_provider"`
+	PrimaryProvider string                    `json:"primary_tracker"`
 	LinkedAccounts  map[string]LinkedProvider `json:"linked_accounts"`
 }
 
 type AdminClientEntry struct {
 	Client
-	CommentCount       int64           `json:"comment_count"`
-	ActiveSessionCount int64           `json:"active_session_count"`
-	Owner              ClientOwnerInfo `json:"owner"`
+	CommentCount       int64            `json:"comment_count"`
+	ActiveSessionCount int64            `json:"active_session_count"`
+	Owner              *ClientOwnerInfo `json:"owner,omitempty"`
 }
 
-// ListAllClientsWithOwners returns all registered clients across all developers
-// alongside each owner's user profile, linked tracker accounts, and usage counts.
+type CreateAppParams struct {
+	OwnerUserID  *int64
+	Name         string
+	Slug         string
+	Description  string
+	WebsiteURL   string
+	Platform     string
+	APIToken     string
+	RateLimitRPM int
+}
+
+// CreateAppByAdmin registers an app with a Discord-style api_token and promotes any regular user owner to app_owner.
+func CreateAppByAdmin(ctx context.Context, pool *pgxpool.Pool, p CreateAppParams) (*Client, error) {
+	if p.RateLimitRPM <= 0 {
+		p.RateLimitRPM = 120
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	if p.OwnerUserID != nil && *p.OwnerUserID > 0 {
+		var curRole string
+		err := tx.QueryRow(ctx, `SELECT role FROM users WHERE id = $1 FOR UPDATE`, *p.OwnerUserID).Scan(&curRole)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, ErrUserNotFound
+			}
+			return nil, err
+		}
+		if curRole == "user" {
+			if _, err := tx.Exec(ctx, `UPDATE users SET role = 'app_owner' WHERE id = $1`, *p.OwnerUserID); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	prefix := p.APIToken
+	if len(prefix) > 10 {
+		prefix = prefix[:10] + "..."
+	}
+
+	var c Client
+	err = tx.QueryRow(
+		ctx,
+		`INSERT INTO clients
+		 (owner_user_id, name, slug, description, website_url, platform, api_token, secret_hash, secret_prefix, status, rate_limit_rpm)
+		 VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), $6, $7, 'api-token-only', 'app_tok', 'active', $8)
+		 RETURNING id, COALESCE(owner_user_id, 0), name, slug, description, website_url, icon_url, platform,
+		           secret_prefix, status, rate_limit_rpm, allowed_origins, created_at, updated_at`,
+		p.OwnerUserID, p.Name, p.Slug, p.Description, p.WebsiteURL, p.Platform, p.APIToken, p.RateLimitRPM,
+	).Scan(
+		&c.ID, &c.OwnerUserID, &c.Name, &c.Slug, &c.Description, &c.WebsiteURL, &c.IconURL, &c.Platform,
+		&c.SecretPrefix, &c.Status, &c.RateLimitRPM, &c.AllowedOrigins, &c.CreatedAt, &c.UpdatedAt,
+	)
+	if err != nil {
+		if IsUniqueViolation(err) {
+			return nil, ErrClientSlugExists
+		}
+		return nil, err
+	}
+	c.APIToken = p.APIToken
+	c.TokenPreview = prefix
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// ListAllClientsWithOwners returns all registered apps alongside owner profiles, linked trackers, and usage counts.
 func ListAllClientsWithOwners(ctx context.Context, pool *pgxpool.Pool, statusFilter string, page, limit int) ([]AdminClientEntry, int, error) {
 	var total int
 	if err := pool.QueryRow(
@@ -217,15 +288,17 @@ func ListAllClientsWithOwners(ctx context.Context, pool *pgxpool.Pool, statusFil
 	offset := (page - 1) * limit
 	rows, err := pool.Query(
 		ctx,
-		`SELECT c.id, c.owner_user_id, c.name, c.slug, c.description, c.website_url, c.icon_url, c.platform,
-		        c.secret_prefix, c.status, c.rate_limit_rpm, c.allowed_origins, c.created_at, c.updated_at,
-		        u.username, u.avatar_url, u.role, u.primary_provider,
+		`SELECT c.id, COALESCE(c.owner_user_id, 0), c.name, c.slug, c.description, c.website_url, c.icon_url, c.platform,
+		        c.secret_prefix, c.status, c.rate_limit_rpm, c.allowed_origins,
+		        CASE WHEN c.api_token IS NOT NULL AND c.api_token <> '' THEN left(c.api_token, 10) || '...' ELSE '' END AS token_preview,
+		        c.created_at, c.updated_at,
+		        COALESCE(u.username, ''), u.avatar_url, COALESCE(u.role, ''), COALESCE(u.primary_provider, ''),
 		        (SELECT COUNT(*) FROM comments cm WHERE cm.client_id = c.id AND cm.deleted_at IS NULL) AS comment_count,
 		        (SELECT COUNT(*) FROM user_sessions s WHERE s.client_id = c.id AND s.revoked_at IS NULL AND s.expires_at > NOW()) AS active_session_count
 		 FROM clients c
-		 JOIN users u ON u.id = c.owner_user_id
+		 LEFT JOIN users u ON u.id = c.owner_user_id
 		 WHERE ($1 = '' OR c.status = $1)
-		 ORDER BY c.created_at DESC
+		 ORDER BY c.id ASC
 		 LIMIT $2 OFFSET $3`,
 		statusFilter, limit, offset,
 	)
@@ -238,17 +311,27 @@ func ListAllClientsWithOwners(ctx context.Context, pool *pgxpool.Pool, statusFil
 	ownerIDSet := make(map[int64]struct{})
 	for rows.Next() {
 		var e AdminClientEntry
+		var ownerName, ownerRole, ownerTracker string
+		var ownerAvatar *string
 		if err := rows.Scan(
 			&e.ID, &e.OwnerUserID, &e.Name, &e.Slug, &e.Description, &e.WebsiteURL, &e.IconURL, &e.Platform,
-			&e.SecretPrefix, &e.Status, &e.RateLimitRPM, &e.AllowedOrigins, &e.CreatedAt, &e.UpdatedAt,
-			&e.Owner.Username, &e.Owner.AvatarURL, &e.Owner.Role, &e.Owner.PrimaryProvider,
+			&e.SecretPrefix, &e.Status, &e.RateLimitRPM, &e.AllowedOrigins, &e.TokenPreview, &e.CreatedAt, &e.UpdatedAt,
+			&ownerName, &ownerAvatar, &ownerRole, &ownerTracker,
 			&e.CommentCount, &e.ActiveSessionCount,
 		); err != nil {
 			return nil, 0, err
 		}
-		e.Owner.ID = e.OwnerUserID
-		e.Owner.LinkedAccounts = make(map[string]LinkedProvider)
-		ownerIDSet[e.OwnerUserID] = struct{}{}
+		if e.OwnerUserID > 0 {
+			e.Owner = &ClientOwnerInfo{
+				ID:              e.OwnerUserID,
+				Username:        ownerName,
+				AvatarURL:       ownerAvatar,
+				Role:            ownerRole,
+				PrimaryProvider: ownerTracker,
+				LinkedAccounts:  make(map[string]LinkedProvider),
+			}
+			ownerIDSet[e.OwnerUserID] = struct{}{}
+		}
 		list = append(list, e)
 	}
 	if err := rows.Err(); err != nil {
@@ -293,8 +376,10 @@ func ListAllClientsWithOwners(ctx context.Context, pool *pgxpool.Pool, statusFil
 		}
 
 		for i := range list {
-			if m, ok := byOwner[list[i].OwnerUserID]; ok {
-				list[i].Owner.LinkedAccounts = m
+			if list[i].Owner != nil {
+				if m, ok := byOwner[list[i].OwnerUserID]; ok {
+					list[i].Owner.LinkedAccounts = m
+				}
 			}
 		}
 	}
@@ -302,20 +387,59 @@ func ListAllClientsWithOwners(ctx context.Context, pool *pgxpool.Pool, statusFil
 	return list, total, nil
 }
 
-func AdminUpdateClient(ctx context.Context, pool *pgxpool.Pool, clientID int64, status *string, rateLimitRPM *int) (*Client, error) {
+type AdminUpdateAppParams struct {
+	Name         *string
+	Description  *string
+	WebsiteURL   *string
+	Platform     *string
+	Status       *string
+	RateLimitRPM *int
+	OwnerUserID  *int64
+}
+
+func AdminUpdateApp(ctx context.Context, pool *pgxpool.Pool, clientID int64, p AdminUpdateAppParams) (*Client, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	if p.OwnerUserID != nil && *p.OwnerUserID > 0 {
+		var curRole string
+		err := tx.QueryRow(ctx, `SELECT role FROM users WHERE id = $1 FOR UPDATE`, *p.OwnerUserID).Scan(&curRole)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, ErrUserNotFound
+			}
+			return nil, err
+		}
+		if curRole == "user" {
+			if _, err := tx.Exec(ctx, `UPDATE users SET role = 'app_owner' WHERE id = $1`, *p.OwnerUserID); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	var c Client
-	err := pool.QueryRow(
+	err = tx.QueryRow(
 		ctx,
 		`UPDATE clients
-		 SET status         = COALESCE($2, status),
-		     rate_limit_rpm = COALESCE($3, rate_limit_rpm)
+		 SET name           = COALESCE($2, name),
+		     description    = COALESCE($3, description),
+		     website_url    = COALESCE($4, website_url),
+		     platform       = COALESCE($5, platform),
+		     status         = COALESCE($6, status),
+		     rate_limit_rpm = COALESCE($7, rate_limit_rpm),
+		     owner_user_id  = COALESCE($8, owner_user_id)
 		 WHERE id = $1
-		 RETURNING id, owner_user_id, name, slug, description, website_url, icon_url, platform,
-		           secret_prefix, status, rate_limit_rpm, allowed_origins, created_at, updated_at`,
-		clientID, status, rateLimitRPM,
+		 RETURNING id, COALESCE(owner_user_id, 0), name, slug, description, website_url, icon_url, platform,
+		           secret_prefix, status, rate_limit_rpm, allowed_origins,
+		           CASE WHEN api_token IS NOT NULL AND api_token <> '' THEN left(api_token, 10) || '...' ELSE '' END,
+		           created_at, updated_at`,
+		clientID, p.Name, p.Description, p.WebsiteURL, p.Platform, p.Status, p.RateLimitRPM, p.OwnerUserID,
 	).Scan(
 		&c.ID, &c.OwnerUserID, &c.Name, &c.Slug, &c.Description, &c.WebsiteURL, &c.IconURL, &c.Platform,
-		&c.SecretPrefix, &c.Status, &c.RateLimitRPM, &c.AllowedOrigins, &c.CreatedAt, &c.UpdatedAt,
+		&c.SecretPrefix, &c.Status, &c.RateLimitRPM, &c.AllowedOrigins, &c.TokenPreview, &c.CreatedAt, &c.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -323,6 +447,34 @@ func AdminUpdateClient(ctx context.Context, pool *pgxpool.Pool, clientID int64, 
 		}
 		return nil, err
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func RotateClientAPIToken(ctx context.Context, pool *pgxpool.Pool, clientID int64, newAPIToken string) (*Client, error) {
+	var c Client
+	err := pool.QueryRow(
+		ctx,
+		`UPDATE clients
+		 SET api_token = $2
+		 WHERE id = $1
+		 RETURNING id, COALESCE(owner_user_id, 0), name, slug, description, website_url, icon_url, platform,
+		           secret_prefix, status, rate_limit_rpm, allowed_origins,
+		           left($2, 10) || '...', created_at, updated_at`,
+		clientID, newAPIToken,
+	).Scan(
+		&c.ID, &c.OwnerUserID, &c.Name, &c.Slug, &c.Description, &c.WebsiteURL, &c.IconURL, &c.Platform,
+		&c.SecretPrefix, &c.Status, &c.RateLimitRPM, &c.AllowedOrigins, &c.TokenPreview, &c.CreatedAt, &c.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrClientNotFound
+		}
+		return nil, err
+	}
+	c.APIToken = newAPIToken
 	return &c, nil
 }
 

@@ -120,10 +120,10 @@ func main() {
 	mux.Handle("POST /v1/auth/logout", chain(authH.Logout, requireClient, requireAuth))
 	mux.Handle("GET /v1/auth/me", chain(authH.Me, requireClient, requireAuth))
 	mux.Handle("POST /v1/auth/link", chain(authH.Link, requireClient, requireAuth))
-	mux.Handle("DELETE /v1/auth/link/{provider}", chain(authH.Unlink, requireClient, requireAuth))
+	mux.Handle("DELETE /v1/auth/link/{tracker}", chain(authH.Unlink, requireClient, requireAuth))
 
 	// Media Threads, Comments, Edit History, Translation & Votes
-	mux.Handle("GET /v1/media/{provider}/{media_id}/comments", chain(mediaH.GetComments, requireClient, optionalAuth))
+	mux.Handle("GET /v1/media/{tracker}/{media_id}/comments", chain(mediaH.GetComments, requireClient, optionalAuth))
 	mux.Handle("POST /v1/comments", chain(commentsH.Create, requireClient, requireAuth))
 	mux.Handle("PATCH /v1/comments/{id}", chain(commentsH.Edit, requireClient, requireAuth))
 	mux.Handle("GET /v1/comments/{id}/edits", chain(commentsH.Edits, requireClient, optionalAuth))
@@ -204,6 +204,10 @@ func main() {
 
 	// System Ops (Stats, Runtime Settings, Media Cross-Mappings Sync, CSV Backup)
 	mux.Handle("GET /v1/ops/stats", chain(opsH.Stats, requireClient))
+	mux.Handle("GET /v1/ops/apps", chain(opsH.ListApps, requireAuth, requireAdmin))
+	mux.Handle("POST /v1/ops/apps", chain(opsH.CreateApp, requireAuth, requireAdmin))
+	mux.Handle("PATCH /v1/ops/apps/{id}", chain(opsH.UpdateApp, requireAuth, requireAdmin))
+	mux.Handle("POST /v1/ops/apps/{id}/rotate-token", chain(opsH.RotateAppToken, requireAuth, requireAdmin))
 	if cfg.DantotsuEnabled {
 		mux.Handle("GET /v1/ops/dantotsu/status", chain(opsH.DantotsuStatus, requireClient, requireAuth, requireAdmin))
 	}

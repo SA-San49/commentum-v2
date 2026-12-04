@@ -118,7 +118,7 @@ func (h *OpsHandler) UpsertMediaMappings(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "applied": applied})
 }
 
-func (h *OpsHandler) ListClients(w http.ResponseWriter, r *http.Request) {
+func (h *OpsHandler) ListApps(w http.ResponseWriter, r *http.Request) {
 	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
 	switch status {
 	case "", "pending", "active", "suspended", "revoked":
@@ -130,36 +130,150 @@ func (h *OpsHandler) ListClients(w http.ResponseWriter, r *http.Request) {
 	page, limit := parsePagination(r, 50, 200)
 	items, total, err := db.ListAllClientsWithOwners(r.Context(), h.pool, status, page, limit)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load clients directory")
+		writeError(w, http.StatusInternalServerError, "failed to load apps registry")
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
-		"clients": items,
+		"apps":    items,
 		"total":   total,
 		"page":    page,
 		"limit":   limit,
 	})
 }
 
-type adminUpdateClientRequest struct {
-	Status       *string `json:"status"`
-	RateLimitRPM *int    `json:"rate_limit_rpm"`
+type adminCreateAppRequest struct {
+	Name         string `json:"name"`
+	Slug         string `json:"slug"`
+	Description  string `json:"description"`
+	WebsiteURL   string `json:"website_url"`
+	Platform     string `json:"platform"`
+	OwnerUserID  *int64 `json:"owner_user_id"`
+	RateLimitRPM int    `json:"rate_limit_rpm"`
 }
 
-func (h *OpsHandler) UpdateClient(w http.ResponseWriter, r *http.Request) {
-	clientID, err := parsePositiveID(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid client id")
-		return
-	}
-	var req adminUpdateClientRequest
+func (h *OpsHandler) CreateApp(w http.ResponseWriter, r *http.Request) {
+	var req adminCreateAppRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
 		return
 	}
 
+	req.Name = strings.TrimSpace(req.Name)
+	if len(req.Name) < 2 || len(req.Name) > 80 {
+		writeError(w, http.StatusBadRequest, "name must be between 2 and 80 characters")
+		return
+	}
+
+	platform := strings.ToLower(strings.TrimSpace(req.Platform))
+	if platform == "" {
+		platform = "other"
+	}
+	if !validPlatforms[platform] {
+		writeError(w, http.StatusBadRequest, "invalid platform (expected android, ios, desktop, web, bot, server, or other)")
+		return
+	}
+
+	slug := strings.ToLower(strings.TrimSpace(req.Slug))
+	if slug == "" {
+		slug = generateSlug(req.Name)
+	}
+	if !slugPattern.MatchString(slug) {
+		writeError(w, http.StatusBadRequest, "slug must be 3-50 lowercase alphanumeric characters or hyphens")
+		return
+	}
+
+	if req.OwnerUserID != nil && *req.OwnerUserID <= 0 {
+		writeError(w, http.StatusBadRequest, "owner_user_id must be a positive integer")
+		return
+	}
+	if req.RateLimitRPM < 0 || req.RateLimitRPM > 100000 {
+		writeError(w, http.StatusBadRequest, "rate_limit_rpm must be between 1 and 100000")
+		return
+	}
+
+	apiToken, err := auth.GeneratePrefixedToken("cmt_", 24)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate api_token")
+		return
+	}
+
+	app, err := db.CreateAppByAdmin(r.Context(), h.pool, db.CreateAppParams{
+		OwnerUserID:  req.OwnerUserID,
+		Name:         req.Name,
+		Slug:         slug,
+		Description:  strings.TrimSpace(req.Description),
+		WebsiteURL:   strings.TrimSpace(req.WebsiteURL),
+		Platform:     platform,
+		APIToken:     apiToken,
+		RateLimitRPM: req.RateLimitRPM,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrUserNotFound):
+			writeError(w, http.StatusNotFound, "owner user not found")
+		case errors.Is(err, db.ErrClientSlugExists):
+			writeError(w, http.StatusConflict, "app slug already exists")
+		default:
+			writeError(w, http.StatusInternalServerError, "failed to create app")
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"success":   true,
+		"app":       app,
+		"api_token": apiToken,
+	})
+}
+
+type adminUpdateAppRequest struct {
+	Name         *string `json:"name"`
+	Description  *string `json:"description"`
+	WebsiteURL   *string `json:"website_url"`
+	Platform     *string `json:"platform"`
+	Status       *string `json:"status"`
+	RateLimitRPM *int    `json:"rate_limit_rpm"`
+	OwnerUserID  *int64  `json:"owner_user_id"`
+}
+
+func (h *OpsHandler) UpdateApp(w http.ResponseWriter, r *http.Request) {
+	appID, err := parsePositiveID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid app id")
+		return
+	}
+	var req adminUpdateAppRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+
+	if req.Name != nil {
+		n := strings.TrimSpace(*req.Name)
+		if len(n) < 2 || len(n) > 80 {
+			writeError(w, http.StatusBadRequest, "name must be between 2 and 80 characters")
+			return
+		}
+		req.Name = &n
+	}
+	if req.Description != nil {
+		d := strings.TrimSpace(*req.Description)
+		req.Description = &d
+	}
+	if req.WebsiteURL != nil {
+		u := strings.TrimSpace(*req.WebsiteURL)
+		req.WebsiteURL = &u
+	}
+	if req.Platform != nil {
+		p := strings.ToLower(strings.TrimSpace(*req.Platform))
+		if !validPlatforms[p] {
+			writeError(w, http.StatusBadRequest, "invalid platform")
+			return
+		}
+		req.Platform = &p
+	}
 	if req.Status != nil {
 		s := strings.ToLower(strings.TrimSpace(*req.Status))
 		switch s {
@@ -174,24 +288,67 @@ func (h *OpsHandler) UpdateClient(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "rate_limit_rpm must be between 1 and 100000")
 		return
 	}
-	if req.Status == nil && req.RateLimitRPM == nil {
-		writeError(w, http.StatusBadRequest, "status or rate_limit_rpm is required")
+	if req.OwnerUserID != nil && *req.OwnerUserID <= 0 {
+		writeError(w, http.StatusBadRequest, "owner_user_id must be a positive integer")
+		return
+	}
+	if req.Name == nil && req.Description == nil && req.WebsiteURL == nil && req.Platform == nil &&
+		req.Status == nil && req.RateLimitRPM == nil && req.OwnerUserID == nil {
+		writeError(w, http.StatusBadRequest, "at least one field is required")
 		return
 	}
 
-	updated, err := db.AdminUpdateClient(r.Context(), h.pool, clientID, req.Status, req.RateLimitRPM)
+	updated, err := db.AdminUpdateApp(r.Context(), h.pool, appID, db.AdminUpdateAppParams{
+		Name:         req.Name,
+		Description:  req.Description,
+		WebsiteURL:   req.WebsiteURL,
+		Platform:     req.Platform,
+		Status:       req.Status,
+		RateLimitRPM: req.RateLimitRPM,
+		OwnerUserID:  req.OwnerUserID,
+	})
 	if err != nil {
-		if errors.Is(err, db.ErrClientNotFound) {
-			writeError(w, http.StatusNotFound, "client not found")
-			return
+		switch {
+		case errors.Is(err, db.ErrUserNotFound):
+			writeError(w, http.StatusNotFound, "owner user not found")
+		case errors.Is(err, db.ErrClientNotFound):
+			writeError(w, http.StatusNotFound, "app not found")
+		default:
+			writeError(w, http.StatusInternalServerError, "failed to update app")
 		}
-		writeError(w, http.StatusInternalServerError, "failed to update client")
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
-		"client":  updated,
+		"app":     updated,
+	})
+}
+
+func (h *OpsHandler) RotateAppToken(w http.ResponseWriter, r *http.Request) {
+	appID, err := parsePositiveID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid app id")
+		return
+	}
+	newToken, err := auth.GeneratePrefixedToken("cmt_", 24)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate api_token")
+		return
+	}
+	updated, err := db.RotateClientAPIToken(r.Context(), h.pool, appID, newToken)
+	if err != nil {
+		if errors.Is(err, db.ErrClientNotFound) {
+			writeError(w, http.StatusNotFound, "app not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to rotate api_token")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":   true,
+		"app":       updated,
+		"api_token": newToken,
 	})
 }
 
@@ -213,7 +370,7 @@ func (h *OpsHandler) BackupCommentsCSV(w http.ResponseWriter, r *http.Request) {
 
 	cw := csv.NewWriter(w)
 	_ = cw.Write([]string{
-		"id", "media_id", "user_id", "username", "client_id", "source_provider", "parent_id",
+		"id", "media_id", "user_id", "username", "client_id", "tracker", "parent_id",
 		"depth", "content", "tag", "labels", "pinned", "locked", "edit_count",
 		"deleted_at", "moderation_action", "upvotes", "downvotes", "vote_score",
 		"original_language", "created_at",

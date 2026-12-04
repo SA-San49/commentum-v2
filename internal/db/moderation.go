@@ -23,10 +23,10 @@ var (
 
 var roleHierarchy = map[string]int{
 	"user":        0,
+	"app_owner":   0, // Non-staff app creator role: badge + infinite points + own-app announcements only
 	"moderator":   1,
 	"admin":       2,
 	"super_admin": 3,
-	"app_owner":   4,
 	"owner":       5,
 }
 
@@ -37,6 +37,9 @@ func RoleRank(role string) int {
 func CanModerate(actorRole, targetRole string) bool {
 	if actorRole == "owner" {
 		return true
+	}
+	if actorRole == "user" || actorRole == "app_owner" {
+		return false
 	}
 	return RoleRank(actorRole) > RoleRank(targetRole)
 }
@@ -550,7 +553,7 @@ func UnbanUser(ctx context.Context, pool *pgxpool.Pool, targetUserID int64, acto
 
 func ChangeUserRole(ctx context.Context, pool *pgxpool.Pool, targetUserID int64, actor *UserProfile, newRole, reason string) (*UserProfile, error) {
 	switch newRole {
-	case "user", "moderator", "admin", "super_admin":
+	case "user", "app_owner", "moderator", "admin", "super_admin":
 	default:
 		return nil, ErrInvalidRole
 	}
@@ -643,7 +646,7 @@ type PublicUserSummary struct {
 	ID              int64   `json:"id"`
 	Username        string  `json:"username"`
 	AvatarURL       *string `json:"avatar_url,omitempty"`
-	PrimaryProvider string  `json:"primary_provider"`
+	PrimaryProvider string  `json:"primary_tracker"`
 	Role            string  `json:"role"`
 }
 

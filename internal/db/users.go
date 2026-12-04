@@ -14,14 +14,14 @@ import (
 var (
 	ErrUserNotFound        = errors.New("user not found")
 	ErrProviderConflict    = errors.New("supplied tokens belong to different existing users")
-	ErrProviderAlreadyUsed = errors.New("provider account is already linked to another user")
-	ErrCannotUnlinkPrimary = errors.New("cannot unlink primary provider")
-	ErrProviderNotLinked   = errors.New("provider is not linked to this user")
+	ErrProviderAlreadyUsed = errors.New("tracker account is already linked to another user")
+	ErrCannotUnlinkPrimary = errors.New("cannot unlink primary tracker")
+	ErrProviderNotLinked   = errors.New("tracker is not linked to this user")
 )
 
 type LinkedProvider struct {
-	Provider       string    `json:"provider"`
-	ProviderUserID string    `json:"provider_user_id"`
+	Provider       string    `json:"tracker"`
+	ProviderUserID string    `json:"tracker_user_id"`
 	Username       string    `json:"username"`
 	AvatarURL      *string   `json:"avatar_url,omitempty"`
 	BannerURL      *string   `json:"banner_url,omitempty"`
@@ -51,7 +51,7 @@ type UserProfile struct {
 	Username        string                    `json:"username"`
 	AvatarURL       *string                   `json:"avatar_url,omitempty"`
 	BannerURL       *string                   `json:"banner_url,omitempty"`
-	PrimaryProvider string                    `json:"primary_provider"`
+	PrimaryProvider string                    `json:"primary_tracker"`
 	Role            string                    `json:"role"`
 	Restrictions    RestrictionStatus         `json:"restrictions"`
 	Customizations  Customizations            `json:"customizations"`
