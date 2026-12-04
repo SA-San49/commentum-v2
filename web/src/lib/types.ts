@@ -196,13 +196,47 @@ export interface SystemStats {
 
 export interface CustomizationItem {
   id: string;
+  type: "decoration" | "banner" | "nameplate" | "effect" | string;
+  title: string;
   category: string;
-  name: string;
+  url: string;
   description?: string | null;
-  preview_url?: string | null;
-  points_cost: number;
-  is_free: BoolFlag;
-  unlocked?: BoolFlag;
+  points_required: number;
+  display_order: number;
+}
+
+export interface PointsBadge {
+  id: string;
+  name: string;
+  description?: string;
+  icon_url?: string;
+  color?: string;
+}
+
+export interface PointsSummary {
+  user_id: number;
+  points: number;
+  real_points: number;
+  total_points: number;
+  display_points: string;
+  is_infinite: BoolFlag;
+  tier: string;
+  streak: number;
+  longest_streak: number;
+  rank: number;
+  bonus_tag?: { text: string; color?: string; label?: string };
+  badges?: PointsBadge[];
+  breakdown?: {
+    from_comments?: number;
+    from_replies?: number;
+    from_upvotes_received?: number;
+    from_votes_cast?: number;
+    from_pinned?: number;
+    from_streak?: number;
+    from_ads?: number;
+    adjustments?: number;
+    points_spent?: number;
+  };
 }
 
 export interface NotificationItem {

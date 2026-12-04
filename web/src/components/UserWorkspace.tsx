@@ -1,35 +1,52 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { Award, Bell, CheckCheck, ExternalLink, Link2, MessageSquare, Send, ShieldAlert, Sparkles, Unlink } from "lucide-react";
-import { apiFetch, startOAuthFlow } from "@/lib/api";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Award,
+  Bell,
+  CheckCheck,
+  ExternalLink,
+  Link2,
+  MessageSquare,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  Unlink,
+} from "lucide-react";
+import { ApiError, apiFetch, startOAuthFlow } from "@/lib/api";
 import { useAuth } from "@/components/AuthProvider";
 import { BannerMessage, Card, InputField } from "@/components/UI";
 import type {
   AccessRequest,
   CommentItem,
   CustomizationItem,
+  Customizations,
   NotificationItem,
+  PointsSummary,
   UserProfile,
 } from "@/lib/types";
 
-interface PointsData {
-  points: number;
-  lifetime_points?: number;
-  current_tier?: string;
-  next_tier?: string;
-}
+const CUSTOM_TYPES = [
+  { id: "all", label: "All" },
+  { id: "decoration", label: "Decorations" },
+  { id: "banner", label: "Banners" },
+  { id: "nameplate", label: "Nameplates" },
+  { id: "effect", label: "Effects" },
+] as const;
 
 export function UserWorkspace() {
   const { user, setUserDirect } = useAuth();
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
-  const [points, setPoints] = useState<PointsData | null>(null);
+  const [points, setPoints] = useState<PointsSummary | null>(null);
   const [catalog, setCatalog] = useState<CustomizationItem[]>([]);
+  const [customFilter, setCustomFilter] = useState<string>("all");
+  const [customSearch, setCustomSearch] = useState("");
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [requests, setRequests] = useState<AccessRequest[]>([]);
 
-  // Discord manual ID link form (same flow third-party apps submit)
+  // Discord manual ID link form
   const [discordIdInput, setDiscordIdInput] = useState("");
   const [discordNameInput, setDiscordNameInput] = useState("");
   const [linkingDiscord, setLinkingDiscord] = useState(false);
@@ -53,30 +70,22 @@ export function UserWorkspace() {
   const loadData = useCallback(async () => {
     if (!user) return;
     const [ptsRes, catRes, notifRes, commRes, reqRes] = await Promise.allSettled([
-      apiFetch<{ points?: PointsData; balance?: number; total_points?: number } & Record<string, unknown>>(
-        `/v1/users/${user.id}/points`
-      ),
-      apiFetch<{ items?: CustomizationItem[]; customizations?: CustomizationItem[] }>("/v1/customizations"),
-      apiFetch<{ notifications?: NotificationItem[] }>("/v1/notifications"),
+      apiFetch<{ data?: PointsSummary }>(`/v1/users/${user.id}/points`),
+      apiFetch<{ items?: CustomizationItem[] }>("/v1/customizations?limit=250"),
+      apiFetch<{ notifications?: NotificationItem[]; unread_count?: number }>("/v1/notifications?limit=20"),
       apiFetch<{ comments?: CommentItem[] }>(`/v1/users/${user.id}/comments?limit=10`),
       apiFetch<{ requests?: AccessRequest[] }>("/v1/requests/me"),
     ]);
 
-    if (ptsRes.status === "fulfilled") {
-      const val = ptsRes.value;
-      const pObj = (val.points && typeof val.points === "object" ? val.points : val) as PointsData;
-      setPoints({
-        points: Number(pObj.points ?? val.total_points ?? val.balance ?? 0),
-        lifetime_points: Number(pObj.lifetime_points ?? 0),
-        current_tier: pObj.current_tier,
-        next_tier: pObj.next_tier,
-      });
+    if (ptsRes.status === "fulfilled" && ptsRes.value.data) {
+      setPoints(ptsRes.value.data);
     }
     if (catRes.status === "fulfilled") {
-      setCatalog(catRes.value.items || catRes.value.customizations || []);
+      setCatalog(catRes.value.items || []);
     }
     if (notifRes.status === "fulfilled") {
       setNotifications(notifRes.value.notifications || []);
+      setUnreadCount(Number(notifRes.value.unread_count ?? 0));
     }
     if (commRes.status === "fulfilled") {
       setComments(commRes.value.comments || []);
@@ -89,6 +98,15 @@ export function UserWorkspace() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const filteredCatalog = useMemo(() => {
+    const q = customSearch.trim().toLowerCase();
+    return catalog.filter((it) => {
+      if (customFilter !== "all" && it.type !== customFilter) return false;
+      if (q && !it.title.toLowerCase().includes(q) && !it.category.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [catalog, customFilter, customSearch]);
 
   if (!user) return null;
 
@@ -158,21 +176,30 @@ export function UserWorkspace() {
   const handleEquipCustomization = async (item: CustomizationItem) => {
     setNotice(null);
     try {
-      if (item.unlocked === 0 && !item.is_free) {
+      try {
         await apiFetch(`/v1/customizations/${encodeURIComponent(item.id)}/unlock`, { method: "POST" });
+      } catch (unlockErr) {
+        if (!(unlockErr instanceof ApiError && unlockErr.message.toLowerCase().includes("already"))) {
+          throw unlockErr;
+        }
       }
-      const fieldMap: Record<string, string> = {
-        avatar_decoration: "avatar_decoration",
-        banner_theme: "banner_theme",
-        nameplate_theme: "nameplate_theme",
+
+      const fieldMap: Record<string, keyof Customizations> = {
+        decoration: "avatar_decoration",
+        banner: "banner_theme",
+        nameplate: "nameplate_theme",
+        effect: "profile_effect_url",
       };
-      const field = fieldMap[item.category] || "avatar_decoration";
-      const res = await apiFetch<{ user: UserProfile }>("/v1/users/me/customizations", {
+      const field = fieldMap[item.type] || "avatar_decoration";
+      const val = item.url || item.id;
+      const res = await apiFetch<{ customizations: Customizations }>("/v1/users/me/customizations", {
         method: "PATCH",
-        body: JSON.stringify({ [field]: item.id }),
+        body: JSON.stringify({ [field]: val }),
       });
-      if (res.user) setUserDirect(res.user);
-      setNotice({ type: "success", text: `Updated ${item.name}!` });
+      if (res.customizations) {
+        setUserDirect({ ...user, customizations: res.customizations });
+      }
+      setNotice({ type: "success", text: `Equipped "${item.title}"!` });
       void loadData();
     } catch (e) {
       setNotice({ type: "error", text: e instanceof Error ? e.message : "Customization update failed" });
@@ -183,6 +210,7 @@ export function UserWorkspace() {
     try {
       await apiFetch("/v1/notifications/read-all", { method: "POST" });
       setNotifications((prev) => prev.map((n) => ({ ...n, is_read: 1 })));
+      setUnreadCount(0);
     } catch {
       // ignore
     }
@@ -254,25 +282,54 @@ export function UserWorkspace() {
               <div className="text-xs text-slate-400">
                 Warnings: {user.restrictions.warnings_count} · {user.restrictions.muted ? "Muted" : "Active"}
               </div>
+              {points?.badges && points.badges.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {points.badges.map((b) => (
+                    <span
+                      key={b.id}
+                      title={b.description || b.name}
+                      className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-200"
+                    >
+                      {b.icon_url && <img src={b.icon_url} alt={b.name} className="h-3 w-3" />}
+                      {b.name}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </Card>
 
-        <Card title="Points & Tier" subtitle="Earned from comments and engagement">
+        <Card
+          title="Points & Tier"
+          subtitle={points ? `Rank #${points.rank} · Longest streak: ${points.longest_streak}d` : "Earned from comments and engagement"}
+        >
           <div className="flex items-end justify-between">
             <div>
-              <div className="text-3xl font-bold text-amber-300">{points ? points.points.toLocaleString() : "—"}</div>
-              <div className="mt-1 text-xs text-slate-400">
-                {points?.current_tier ? `Tier: ${points.current_tier}` : "Standard Member"}
+              <div className="flex items-baseline gap-2">
+                <span className="text-3xl font-bold text-amber-300">
+                  {points ? points.display_points || points.points.toLocaleString() : "—"}
+                </span>
+                {points?.is_infinite === 1 && (
+                  <span className="text-xs text-slate-400">({points.real_points.toLocaleString()} real pts)</span>
+                )}
               </div>
+              <div className="mt-1 text-xs capitalize text-slate-300">
+                {points ? `Tier: ${points.tier}` : "Loading..."}
+              </div>
+              {points?.breakdown && (
+                <div className="mt-1.5 text-[11px] text-slate-400">
+                  Comments +{points.breakdown.from_comments ?? 0} · Replies +{points.breakdown.from_replies ?? 0} · Votes +{points.breakdown.from_upvotes_received ?? 0} · Ads +{points.breakdown.from_ads ?? 0}
+                </div>
+              )}
             </div>
-            <Award className="h-9 w-9 text-amber-400/60" />
+            <Award className="h-9 w-9 shrink-0 text-amber-400/60" />
           </div>
         </Card>
 
         <Card
           title="Notifications"
-          subtitle={`${notifications.filter((n) => n.is_read === 0).length} unread`}
+          subtitle={`${unreadCount} unread`}
           action={
             notifications.length > 0 && (
               <button
@@ -289,7 +346,7 @@ export function UserWorkspace() {
             {notifications.length === 0 ? (
               <p className="text-xs text-slate-400">No notifications yet.</p>
             ) : (
-              notifications.slice(0, 5).map((n) => (
+              notifications.slice(0, 6).map((n) => (
                 <div key={n.id} className="flex items-start gap-2 text-xs">
                   <Bell className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${n.is_read === 0 ? "text-indigo-400" : "text-slate-500"}`} />
                   <span className={n.is_read === 0 ? "text-white" : "text-slate-400"}>{n.title}</span>
@@ -444,17 +501,48 @@ export function UserWorkspace() {
 
       {/* Customizations & Recent Comments */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <Card title="Customizations Store" subtitle="Unlock and equip decorations or nameplate themes">
-          {catalog.length === 0 ? (
-            <p className="text-xs text-slate-400">No catalog items returned.</p>
+        <Card
+          title="Customizations Store"
+          subtitle={`${catalog.length} catalog items · Unlock and equip`}
+          action={
+            <input
+              value={customSearch}
+              onChange={(e) => setCustomSearch(e.target.value)}
+              placeholder="Search items..."
+              className="rounded-xl border border-white/10 bg-slate-950 px-2.5 py-1 text-xs text-white focus:outline-none"
+            />
+          }
+        >
+          <div className="mb-3 flex flex-wrap gap-1.5">
+            {CUSTOM_TYPES.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setCustomFilter(t.id)}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
+                  customFilter === t.id ? "bg-indigo-600 text-white" : "bg-white/5 text-slate-400 hover:text-white"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {filteredCatalog.length === 0 ? (
+            <p className="text-xs text-slate-400">No matching customization items.</p>
           ) : (
             <div className="grid max-h-72 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-2">
-              {catalog.slice(0, 12).map((item) => (
-                <div key={item.id} className="flex items-center justify-between rounded-xl border border-white/10 bg-slate-950/60 p-3">
-                  <div className="min-w-0 pr-2">
-                    <div className="truncate text-sm font-medium text-white">{item.name}</div>
-                    <div className="text-[11px] text-slate-400">
-                      {item.category} · {item.is_free ? "Free" : `${item.points_cost} pts`}
+              {filteredCatalog.slice(0, 24).map((item) => (
+                <div key={item.id} className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {item.url && !item.url.endsWith(".webm") && (
+                      <img src={item.url} alt={item.title} className="h-9 w-9 shrink-0 rounded-lg object-cover bg-slate-900" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-white">{item.title}</div>
+                      <div className="truncate text-[11px] text-slate-400">
+                        {item.type} · {item.points_required === 0 ? "Free" : `${item.points_required} pts`}
+                      </div>
                     </div>
                   </div>
                   <button
@@ -475,7 +563,7 @@ export function UserWorkspace() {
           {comments.length === 0 ? (
             <p className="text-xs text-slate-400">No comments posted yet.</p>
           ) : (
-            <div className="max-h-72 space-y-2.5 overflow-y-auto pr-1">
+            <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
               {comments.map((c) => (
                 <div key={c.id} className="rounded-xl border border-white/10 bg-slate-950/60 p-3 text-xs">
                   <div className="mb-1 flex items-center justify-between text-slate-400">
@@ -484,7 +572,7 @@ export function UserWorkspace() {
                     </span>
                     <span>Score: {c.vote_score}</span>
                   </div>
-                  <p className="text-slate-200">{c.content}</p>
+                  <p className="break-words text-slate-200">{c.content}</p>
                 </div>
               ))}
             </div>
