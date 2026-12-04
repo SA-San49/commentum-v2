@@ -44,6 +44,18 @@ func main() {
 	log.Printf("api client ready (name=%s)", defaultClient.Name)
 
 	verifier := providers.NewVerifier(cfg.SimklClientID)
+	oauthSvc := providers.NewOAuthService(providers.OAuthConfig{
+		StateSecret:         cfg.JWTSecret,
+		AniListClientID:     cfg.AniListClientID,
+		AniListClientSecret: cfg.AniListClientSecret,
+		MALClientID:         cfg.MALClientID,
+		MALClientSecret:     cfg.MALClientSecret,
+		SimklClientID:       cfg.SimklClientID,
+		SimklClientSecret:   cfg.SimklClientSecret,
+		DiscordClientID:     cfg.DiscordClientID,
+		DiscordClientSecret: cfg.DiscordClientSecret,
+		DefaultRedirectURI:  cfg.OAuthRedirectURI,
+	})
 	rateLimiter := middleware.NewClientRateLimiter()
 	settings := db.NewSettingsStore(pool)
 	translator := translate.New()
@@ -69,7 +81,7 @@ func main() {
 	}
 
 	healthH := handlers.NewHealthHandler(pool)
-	authH := handlers.NewAuthHandler(pool, verifier, cfg, danSvc)
+	authH := handlers.NewAuthHandler(pool, verifier, oauthSvc, discordSvc, cfg, danSvc)
 	mediaH := handlers.NewMediaHandler(pool, settings, danSvc)
 	commentsH := handlers.NewCommentsHandler(pool, settings, translator, notifier, discordSvc, danSvc)
 	reportsH := handlers.NewReportsHandler(pool, settings, notifier, discordSvc, danSvc)
@@ -79,7 +91,7 @@ func main() {
 	pointsH := handlers.NewPointsHandler(pool, settings)
 	notifsH := handlers.NewNotificationsHandler(pool)
 	annH := handlers.NewAnnouncementsHandler(pool, notifier, discordSvc)
-	clientsH := handlers.NewClientsHandler(pool, verifier, cfg.JWTSecret)
+	clientsH := handlers.NewClientsHandler(pool, verifier, cfg.JWTSecret, discordSvc)
 	reqH := handlers.NewRequestsHandler(pool, cfg, verifier, discordSvc, notifier)
 	opsH := handlers.NewOpsHandler(pool, settings, cfg, danSvc)
 
@@ -118,13 +130,17 @@ func main() {
 </html>`))
 	})
 
-	// Unified User Auth & Linked Providers
+	// Unified User Auth, Website OAuth & Linked Providers
+	mux.Handle("GET /v1/oauth/{provider}/url", chain(authH.OAuthURL, requireClient))
+	mux.Handle("POST /v1/oauth/{provider}/callback", chain(authH.OAuthCallback, requireClient, optionalAuth))
 	mux.Handle("POST /v1/auth/login", chain(authH.Login, requireClient))
 	mux.Handle("POST /v1/auth/refresh", chain(authH.Refresh, requireClient))
 	mux.Handle("POST /v1/auth/logout", chain(authH.Logout, requireClient, requireAuth))
 	mux.Handle("GET /v1/auth/me", chain(authH.Me, requireClient, requireAuth))
 	mux.Handle("POST /v1/auth/link", chain(authH.Link, requireClient, requireAuth))
 	mux.Handle("DELETE /v1/auth/link/{tracker}", chain(authH.Unlink, requireClient, requireAuth))
+	mux.Handle("POST /v1/auth/link/discord", chain(authH.LinkDiscord, requireClient, requireAuth))
+	mux.Handle("DELETE /v1/auth/link/discord", chain(authH.UnlinkDiscord, requireClient, requireAuth))
 
 	// Media Threads, Comments, Edit History, Translation & Votes
 	mux.Handle("GET /v1/media/{tracker}/{media_id}/comments", chain(mediaH.GetComments, requireClient, optionalAuth))
@@ -144,6 +160,7 @@ func main() {
 	mux.Handle("DELETE /v1/comments/{id}/pin", chain(modH.Unpin, requireClient, requireAuth, requireMod))
 	mux.Handle("POST /v1/comments/{id}/lock", chain(modH.Lock, requireClient, requireAuth, requireMod))
 	mux.Handle("DELETE /v1/comments/{id}/lock", chain(modH.Unlock, requireClient, requireAuth, requireMod))
+	mux.Handle("GET /v1/moderation/comments", chain(modH.ListComments, requireClient, requireAuth, requireMod))
 	mux.Handle("GET /v1/moderation/logs", chain(modH.Logs, requireClient, requireAuth, requireMod))
 
 	// Users & Staff User Moderation
@@ -206,6 +223,7 @@ func main() {
 	mux.Handle("GET /v1/developer/apps", chain(clientsH.List, requireClient, requireAuthOrTracker))
 	mux.Handle("PATCH /v1/developer/apps/{id}", chain(clientsH.Update, requireClient, requireAuthOrTracker))
 	mux.Handle("POST /v1/developer/apps/{id}/rotate-token", chain(clientsH.RotateAPIToken, requireClient, requireAuthOrTracker))
+	mux.Handle("POST /v1/developer/apps/{id}/discord-setup", chain(clientsH.SetupDiscord, requireClient, requireAuthOrTracker))
 
 	// Discord Bot & Channel Integration (disabled unless DISCORD_ENABLED=true and keys configured)
 	if cfg.DiscordEnabled {
@@ -226,6 +244,8 @@ func main() {
 	if cfg.DantotsuEnabled {
 		mux.Handle("GET /v1/ops/dantotsu/status", chain(opsH.DantotsuStatus, requireClient, requireAuth, requireAdmin))
 	}
+	mux.Handle("GET /v1/ops/discord", chain(opsH.ListDiscordServers, requireClient, requireAuth, requireAdmin))
+	mux.Handle("PATCH /v1/ops/discord/{guild_id}", chain(opsH.UpdateDiscordServer, requireClient, requireAuth, requireAdmin))
 	mux.Handle("GET /v1/ops/settings", chain(opsH.GetSettings, requireClient, requireAuth, requireSuperAdmin))
 	mux.Handle("PATCH /v1/ops/settings", chain(opsH.UpdateSettings, requireClient, requireAuth, requireSuperAdmin))
 	mux.Handle("POST /v1/ops/media-mappings", chain(opsH.UpsertMediaMappings, requireClient, requireAuth, requireAdmin))

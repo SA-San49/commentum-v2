@@ -121,6 +121,16 @@
             "type": "object",
             "additionalProperties": { "$ref": "#/components/schemas/LinkedTracker" }
           },
+          "discord": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "discord_user_id": { "type": "string" },
+              "username": { "type": "string", "nullable": true },
+              "avatar_url": { "type": "string", "nullable": true },
+              "linked_at": { "type": "string", "format": "date-time" }
+            }
+          },
           "created_at": { "type": "string", "format": "date-time" },
           "updated_at": { "type": "string", "format": "date-time" }
         }
@@ -399,6 +409,83 @@
         }
       }
     },
+    "/v1/auth/link/discord": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Link Discord user ID (submitted by third-party app and enriched by bot) or Discord OAuth token",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "discord_user_id": { "type": "string" },
+                  "username": { "type": "string" },
+                  "avatar_url": { "type": "string" },
+                  "access_token": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated user profile with discord link" },
+          "409": { "description": "Discord account already linked to another user" }
+        }
+      },
+      "delete": {
+        "tags": ["Auth"],
+        "summary": "Unlink Discord account from authenticated user",
+        "security": [{ "BearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Updated user profile" },
+          "404": { "description": "Discord account not linked" }
+        }
+      }
+    },
+    "/v1/oauth/{provider}/url": {
+      "get": {
+        "tags": ["Auth"],
+        "summary": "Generate PKCE/OAuth authorize URL for website login (anilist, mal, simkl, discord)",
+        "parameters": [
+          { "name": "provider", "in": "path", "required": true, "schema": { "type": "string", "enum": ["anilist", "mal", "simkl", "discord"] } },
+          { "name": "redirect_uri", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Authorize URL and signed state" } }
+      }
+    },
+    "/v1/oauth/{provider}/callback": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Exchange OAuth authorization code for a Commentum session or link provider when authenticated",
+        "security": [{}, { "BearerAuth": [] }],
+        "parameters": [
+          { "name": "provider", "in": "path", "required": true, "schema": { "type": "string", "enum": ["anilist", "mal", "simkl", "discord"] } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["code", "state"],
+                "properties": {
+                  "code": { "type": "string" },
+                  "state": { "type": "string" },
+                  "redirect_uri": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Session JWT or linked user profile" },
+          "404": { "description": "Discord account not linked yet" }
+        }
+      }
+    },
     "/v1/media/{tracker}/{media_id}/comments": {
       "get": {
         "tags": ["Media"],
@@ -670,6 +757,22 @@
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
         "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "reason": { "type": "string" } } } } } },
         "responses": { "200": { "description": "Thread unlocked" } }
+      }
+    },
+    "/v1/moderation/comments": {
+      "get": {
+        "tags": ["Moderation"],
+        "summary": "Search/browse comments across all threads for moderation (moderator+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "q", "in": "query", "schema": { "type": "string" } },
+          { "name": "tracker", "in": "query", "schema": { "type": "string" } },
+          { "name": "user_id", "in": "query", "schema": { "type": "integer", "format": "int64" } },
+          { "name": "deleted_only", "in": "query", "schema": { "type": "boolean" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 25 } }
+        ],
+        "responses": { "200": { "description": "Comments list for moderation" } }
       }
     },
     "/v1/moderation/logs": {
@@ -1188,6 +1291,23 @@
         "responses": { "200": { "description": "System statistics" } }
       }
     },
+    "/v1/ops/discord": {
+      "get": {
+        "tags": ["Ops"],
+        "summary": "List configured Discord servers (admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "responses": { "200": { "description": "Discord guild configurations" } }
+      }
+    },
+    "/v1/ops/discord/{guild_id}": {
+      "patch": {
+        "tags": ["Ops"],
+        "summary": "Update Discord server config channels, role, or enabled status (admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "guild_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Updated Discord guild config" } }
+      }
+    },
     "/v1/ops/settings": {
       "get": {
         "tags": ["Ops"],
@@ -1457,6 +1577,23 @@
         "security": [{ "BearerAuth": [] }],
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
         "responses": { "200": { "description": "New api_token returned" } }
+      }
+    },
+    "/v1/developer/apps/{id}/discord-setup": {
+      "post": {
+        "tags": ["Developer"],
+        "summary": "Auto-create Commentum Mod role and 3 log channels for an approved app in a Discord server",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "type": "object", "required": ["guild_id"], "properties": { "guild_id": { "type": "string" } } }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Created Discord role, category, and log channels" } }
       }
     },
     "/v1/ops/requests": {

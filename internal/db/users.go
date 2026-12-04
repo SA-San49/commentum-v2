@@ -46,6 +46,13 @@ type Customizations struct {
 	ProfileEffectURL *string `json:"profile_effect_url,omitempty"`
 }
 
+type DiscordLinkInfo struct {
+	DiscordUserID string    `json:"discord_user_id"`
+	Username      string    `json:"username"`
+	AvatarURL     *string   `json:"avatar_url,omitempty"`
+	LinkedAt      time.Time `json:"linked_at"`
+}
+
 type UserProfile struct {
 	ID              int64                     `json:"id"`
 	Username        string                    `json:"username"`
@@ -57,6 +64,7 @@ type UserProfile struct {
 	Restrictions    RestrictionStatus         `json:"restrictions"`
 	Customizations  Customizations            `json:"customizations"`
 	LinkedAccounts  map[string]LinkedProvider `json:"linked_accounts"`
+	Discord         *DiscordLinkInfo          `json:"discord,omitempty"`
 	CreatedAt       time.Time                 `json:"created_at"`
 	UpdatedAt       time.Time                 `json:"updated_at"`
 }
@@ -259,6 +267,16 @@ func GetUserProfile(ctx context.Context, pool *pgxpool.Pool, userID int64) (*Use
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+
+	var dl DiscordLinkInfo
+	if derr := pool.QueryRow(
+		ctx,
+		`SELECT discord_user_id, discord_username, discord_avatar, created_at
+		 FROM discord_links WHERE user_id = $1`,
+		userID,
+	).Scan(&dl.DiscordUserID, &dl.Username, &dl.AvatarURL, &dl.LinkedAt); derr == nil {
+		u.Discord = &dl
 	}
 
 	return &u, nil

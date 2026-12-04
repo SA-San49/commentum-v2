@@ -9,6 +9,7 @@ on:
       - "internal/**"
       - "migrations/**"
       - "deploy/**"
+      - "web/**"
       - "go.mod"
       - "go.sum"
       - ".github/workflows/deploy.yml"
@@ -31,24 +32,45 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Test & Vet
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Test & Vet Go Backend
         run: |
           go test ./...
           go vet ./...
 
-      - name: Build Linux binary
+      - name: Build Linux Go Binary
         run: |
           mkdir -p dist
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/commentum ./cmd/api
           ls -lh dist/commentum
 
+      - name: Typecheck & Build Next.js Web Portal
+        run: |
+          cd web
+          npm ci
+          npx tsc --noEmit
+          npm run build
+
       - name: Prepare upload bundle
         run: |
-          mkdir -p bundle/migrations bundle/deploy
+          mkdir -p bundle/migrations bundle/deploy web-bundle
           cp dist/commentum bundle/commentum.next
           cp migrations/*.sql bundle/migrations/
           cp deploy/commentum.service bundle/deploy/commentum.service
+          cp deploy/commentum-web.service bundle/deploy/commentum-web.service
           cp .env.example bundle/.env.example
+
+          cp -r web/.next/standalone/. web-bundle/
+          mkdir -p web-bundle/.next/static
+          cp -r web/.next/static/. web-bundle/.next/static/
+          tar -czf bundle/web-dist.tar.gz -C web-bundle .
+          ls -lh bundle/web-dist.tar.gz
 
       - name: Upload to VPS
         uses: appleboy/scp-action@v0.1.7
@@ -56,11 +78,11 @@ jobs:
           host: ${{ secrets.SERVER_IP }}
           username: root
           password: ${{ secrets.SSH_PASSWORD }}
-          source: "bundle/commentum.next,bundle/migrations,bundle/deploy,bundle/.env.example"
+          source: "bundle/commentum.next,bundle/web-dist.tar.gz,bundle/migrations,bundle/deploy,bundle/.env.example"
           target: "/root/commentum-api"
           strip_components: 1
 
-      - name: Setup Service, Migrations & Caddy HTTPS
+      - name: Setup Services, Migrations & Caddy HTTPS
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SERVER_IP }}
@@ -69,26 +91,59 @@ jobs:
           script: |
             set -eo pipefail
             APP_DIR=/root/commentum-api
+            WEB_DIR=/root/commentum-web
+
             chmod +x "$APP_DIR/commentum.next"
             mv -f "$APP_DIR/commentum.next" "$APP_DIR/commentum"
 
+            if ! command -v node >/dev/null 2>&1 || [ "$(node -v | sed 's/v//' | cut -d. -f1)" -lt 20 ]; then
+              curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+              apt-get install -y nodejs
+            fi
+
+            rm -rf "${WEB_DIR}.next"
+            mkdir -p "${WEB_DIR}.next"
+            tar -xzf "$APP_DIR/web-dist.tar.gz" -C "${WEB_DIR}.next"
+            rm -f "$APP_DIR/web-dist.tar.gz"
+            rm -rf "$WEB_DIR"
+            mv "${WEB_DIR}.next" "$WEB_DIR"
+
             cp "$APP_DIR/deploy/commentum.service" /etc/systemd/system/commentum.service
+            cp "$APP_DIR/deploy/commentum-web.service" /etc/systemd/system/commentum-web.service
             systemctl daemon-reload
-            systemctl enable commentum
+            systemctl enable commentum commentum-web
 
-            if [ -f /root/commentum/Caddyfile ] && ! grep -q 'commentum.duckdns.org' /root/commentum/Caddyfile; then
-              cat >> /root/commentum/Caddyfile <<'CADDY'
-
-            commentum.duckdns.org {
+            if [ -f /root/commentum/Caddyfile ]; then
+              python3 - <<'PY'
+            import re
+            path = "/root/commentum/Caddyfile"
+            content = open(path, "r", encoding="utf-8").read()
+            block = """commentum.duckdns.org {
                 encode gzip
-                reverse_proxy 172.17.0.1:8090
-            }
-            CADDY
+
+                @api {
+                    path /v1/* /health /docs /openapi.json
+                }
+                handle @api {
+                    reverse_proxy 172.17.0.1:8090
+                }
+
+                handle {
+                    reverse_proxy 172.17.0.1:3000
+                }
+            }"""
+            pattern = re.compile(r"commentum\.duckdns\.org\s*\{.*?\n\}", re.S)
+            if pattern.search(content):
+                updated = pattern.sub(block, content, count=1)
+            else:
+                updated = content.rstrip() + "\n\n" + block + "\n"
+            open(path, "w", encoding="utf-8").write(updated)
+            PY
               docker exec commentum-caddy caddy reload --config /etc/caddy/Caddyfile
             fi
 
             if [ ! -f "$APP_DIR/.env" ]; then
-              echo "Binary uploaded. Upload $APP_DIR/.env, apply migrations/*.sql, then run: systemctl restart commentum"
+              echo "Artifacts uploaded. Upload $APP_DIR/.env, apply migrations/*.sql, then restart services."
               exit 0
             fi
 
@@ -112,6 +167,8 @@ jobs:
             fi
 
             systemctl restart commentum
-            sleep 1
+            systemctl restart commentum-web
+            sleep 2
             curl -fsS http://127.0.0.1:8090/health
+            curl -fsS -I http://127.0.0.1:3000/ | head -n 5
             echo "Deploy complete"

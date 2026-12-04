@@ -27,6 +27,7 @@ type Config struct {
 	FCMEnabled          bool
 	DiscordBotToken         string
 	DiscordClientID         string
+	DiscordClientSecret     string
 	DiscordPublicKey        string
 	DiscordEnabled          bool
 	DiscordMainGuildID      string
@@ -73,6 +74,7 @@ func Load() (*Config, error) {
 		FCMEnabled:          getenv("FCM_ENABLED", "true") != "false" && os.Getenv("FCM_PROJECT_ID") != "" && os.Getenv("FCM_CLIENT_EMAIL") != "" && os.Getenv("FCM_PRIVATE_KEY") != "",
 		DiscordBotToken:         os.Getenv("DISCORD_BOT_TOKEN"),
 		DiscordClientID:         os.Getenv("DISCORD_CLIENT_ID"),
+		DiscordClientSecret:     os.Getenv("DISCORD_CLIENT_SECRET"),
 		DiscordPublicKey:        os.Getenv("DISCORD_PUBLIC_KEY"),
 		DiscordEnabled:          getenv("DISCORD_ENABLED", "true") != "false" && (os.Getenv("DISCORD_PUBLIC_KEY") != "" || os.Getenv("DISCORD_BOT_TOKEN") != ""),
 		DiscordMainGuildID:      getenv("DISCORD_MAIN_GUILD_ID", "1464286788272259219"),

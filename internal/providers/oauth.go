@@ -31,8 +31,18 @@ type OAuthConfig struct {
 	MALClientSecret     string
 	SimklClientID       string
 	SimklClientSecret   string
+	DiscordClientID     string
+	DiscordClientSecret string
 	DefaultRedirectURI  string
 	StateSecret         []byte
+}
+
+// NormalizeOAuthProvider accepts anilist, mal, simkl, or discord for web OAuth flows.
+func NormalizeOAuthProvider(p string) (string, bool) {
+	if strings.EqualFold(strings.TrimSpace(p), "discord") {
+		return "discord", true
+	}
+	return NormalizeProvider(p)
 }
 
 type OAuthService struct {
@@ -62,7 +72,7 @@ type AuthorizeResult struct {
 }
 
 func (s *OAuthService) BuildAuthorizeURL(rawProvider, redirectURI string) (*AuthorizeResult, error) {
-	provider, ok := NormalizeProvider(rawProvider)
+	provider, ok := NormalizeOAuthProvider(rawProvider)
 	if !ok {
 		return nil, ErrUnsupportedProvider
 	}
@@ -132,6 +142,18 @@ func (s *OAuthService) BuildAuthorizeURL(rawProvider, redirectURI string) (*Auth
 		q.Set("redirect_uri", redir)
 		q.Set("state", state)
 		authURL = "https://simkl.com/oauth/authorize?" + q.Encode()
+
+	case "discord":
+		if s.cfg.DiscordClientID == "" {
+			return nil, ErrOAuthNotConfigured
+		}
+		q := url.Values{}
+		q.Set("response_type", "code")
+		q.Set("client_id", s.cfg.DiscordClientID)
+		q.Set("redirect_uri", redir)
+		q.Set("scope", "identify")
+		q.Set("state", state)
+		authURL = "https://discord.com/oauth2/authorize?" + q.Encode()
 	}
 
 	return &AuthorizeResult{
@@ -143,7 +165,7 @@ func (s *OAuthService) BuildAuthorizeURL(rawProvider, redirectURI string) (*Auth
 }
 
 func (s *OAuthService) ExchangeCode(ctx context.Context, rawProvider, code, rawState, redirectOverride string) (string, string, error) {
-	provider, ok := NormalizeProvider(rawProvider)
+	provider, ok := NormalizeOAuthProvider(rawProvider)
 	if !ok {
 		return "", "", ErrUnsupportedProvider
 	}
@@ -219,9 +241,70 @@ func (s *OAuthService) ExchangeCode(ctx context.Context, rawProvider, code, rawS
 		})
 		return provider, tok, err
 
+	case "discord":
+		if s.cfg.DiscordClientID == "" || s.cfg.DiscordClientSecret == "" {
+			return "", "", ErrOAuthNotConfigured
+		}
+		tok, err := s.exchangeForm(ctx, "https://discord.com/api/v10/oauth2/token", url.Values{
+			"grant_type":    {"authorization_code"},
+			"client_id":     {s.cfg.DiscordClientID},
+			"client_secret": {s.cfg.DiscordClientSecret},
+			"redirect_uri":  {redir},
+			"code":          {code},
+		})
+		return provider, tok, err
+
 	default:
 		return "", "", ErrUnsupportedProvider
 	}
+}
+
+type DiscordOAuthUser struct {
+	ID         string
+	Username   string
+	GlobalName string
+	AvatarURL  string
+}
+
+// FetchDiscordMe verifies a user-level Discord OAuth access token via Discord's /users/@me endpoint.
+func (s *OAuthService) FetchDiscordMe(ctx context.Context, accessToken string) (*DiscordOAuthUser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://discord.com/api/v10/users/@me", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessToken))
+	req.Header.Set("Accept", "application/json")
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil, ErrInvalidProviderAuth
+	}
+	var raw struct {
+		ID         string `json:"id"`
+		Username   string `json:"username"`
+		GlobalName string `json:"global_name"`
+		Avatar     string `json:"avatar"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil || raw.ID == "" {
+		return nil, ErrInvalidProviderAuth
+	}
+	avatarURL := ""
+	if raw.Avatar != "" {
+		ext := "png"
+		if strings.HasPrefix(raw.Avatar, "a_") {
+			ext = "gif"
+		}
+		avatarURL = fmt.Sprintf("https://cdn.discordapp.com/avatars/%s/%s.%s", raw.ID, raw.Avatar, ext)
+	}
+	return &DiscordOAuthUser{
+		ID:         raw.ID,
+		Username:   raw.Username,
+		GlobalName: raw.GlobalName,
+		AvatarURL:  avatarURL,
+	}, nil
 }
 
 func (s *OAuthService) exchangeJSON(ctx context.Context, endpoint string, body map[string]string) (string, error) {

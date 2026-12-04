@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"commentum/internal/db"
 	"commentum/internal/discord"
@@ -171,6 +172,41 @@ func (h *ModerationHandler) Logs(w http.ResponseWriter, r *http.Request) {
 		"total":   total,
 		"page":    page,
 		"limit":   limit,
+	})
+}
+
+func (h *ModerationHandler) ListComments(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	tracker := strings.ToLower(strings.TrimSpace(q.Get("tracker")))
+	search := strings.TrimSpace(q.Get("search"))
+
+	var userID *int64
+	if raw := strings.TrimSpace(q.Get("user_id")); raw != "" {
+		id, err := parsePositiveID(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid user_id filter")
+			return
+		}
+		userID = &id
+	}
+	var deletedOnly *bool
+	if raw := strings.TrimSpace(q.Get("deleted")); raw != "" {
+		v := raw == "1" || raw == "true"
+		deletedOnly = &v
+	}
+
+	page, limit := parsePagination(r, 25, 100)
+	comments, total, err := db.ListCommentsModeration(r.Context(), h.pool, tracker, search, userID, deletedOnly, page, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load comments")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":  true,
+		"comments": comments,
+		"total":    total,
+		"page":     page,
+		"limit":    limit,
 	})
 }
 

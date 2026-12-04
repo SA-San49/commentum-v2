@@ -9,7 +9,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var ErrDiscordNotLinked = errors.New("discord account is not linked to a Commentum user")
+var (
+	ErrDiscordNotLinked     = errors.New("discord account is not linked to a Commentum user")
+	ErrDiscordAlreadyLinked = errors.New("discord account is already linked to another user")
+)
 
 type DiscordServerConfig struct {
 	GuildID               string    `json:"guild_id"`
@@ -68,6 +71,58 @@ func FindUserByDiscordID(ctx context.Context, pool *pgxpool.Pool, discordUserID 
 	return GetUserProfile(ctx, pool, userID)
 }
 
+// LinkDiscordAccount links or updates a verified Discord account for a specific Commentum user.
+func LinkDiscordAccount(ctx context.Context, pool *pgxpool.Pool, userID int64, discordUserID, discordUsername, discordAvatar string) (*UserProfile, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	var existingOwner int64
+	err = tx.QueryRow(ctx, `SELECT user_id FROM discord_links WHERE discord_user_id = $1`, discordUserID).Scan(&existingOwner)
+	if err == nil && existingOwner != userID {
+		return nil, ErrDiscordAlreadyLinked
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM discord_links WHERE user_id = $1 AND discord_user_id <> $2`, userID, discordUserID); err != nil {
+		return nil, err
+	}
+	if discordUsername == "" {
+		discordUsername = "discord_" + discordUserID
+	}
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO discord_links (discord_user_id, user_id, discord_username, discord_avatar)
+		 VALUES ($1, $2, $3, NULLIF($4, ''))
+		 ON CONFLICT (discord_user_id) DO UPDATE
+		 SET discord_username = EXCLUDED.discord_username,
+		     discord_avatar = COALESCE(EXCLUDED.discord_avatar, discord_links.discord_avatar)`,
+		discordUserID, userID, discordUsername, discordAvatar,
+	); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return GetUserProfile(ctx, pool, userID)
+}
+
+func UnlinkDiscordAccount(ctx context.Context, pool *pgxpool.Pool, userID int64) (*UserProfile, error) {
+	res, err := pool.Exec(ctx, `DELETE FROM discord_links WHERE user_id = $1`, userID)
+	if err != nil {
+		return nil, err
+	}
+	if res.RowsAffected() == 0 {
+		return nil, ErrDiscordNotLinked
+	}
+	return GetUserProfile(ctx, pool, userID)
+}
+
 func FindDiscordIDByUserID(ctx context.Context, pool *pgxpool.Pool, userID int64) (string, error) {
 	var discordID string
 	err := pool.QueryRow(ctx, `SELECT discord_user_id FROM discord_links WHERE user_id = $1`, userID).Scan(&discordID)
@@ -78,19 +133,26 @@ func FindDiscordIDByUserID(ctx context.Context, pool *pgxpool.Pool, userID int64
 }
 
 func ListEnabledDiscordServers(ctx context.Context, pool *pgxpool.Pool) ([]DiscordServerConfig, error) {
+	return listDiscordServersQuery(ctx, pool, `WHERE enabled = TRUE ORDER BY client_id NULLS FIRST, guild_id ASC`)
+}
+
+func ListAllDiscordServers(ctx context.Context, pool *pgxpool.Pool) ([]DiscordServerConfig, error) {
+	return listDiscordServersQuery(ctx, pool, `ORDER BY client_id NULLS FIRST, updated_at DESC`)
+}
+
+func listDiscordServersQuery(ctx context.Context, pool *pgxpool.Pool, suffix string) ([]DiscordServerConfig, error) {
 	rows, err := pool.Query(
 		ctx,
 		`SELECT guild_id, guild_name, client_id, mod_role_id, user_activity_channel_id, updates_channel_id,
 		        moderation_channel_id, clients_channel_id, role_requests_channel_id, enabled, notification_types, updated_at
-		 FROM discord_server_configs
-		 WHERE enabled = TRUE`,
+		 FROM discord_server_configs `+suffix,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var list []DiscordServerConfig
+	list := make([]DiscordServerConfig, 0)
 	for rows.Next() {
 		var s DiscordServerConfig
 		if err := rows.Scan(

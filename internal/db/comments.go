@@ -1036,3 +1036,74 @@ func GetCommentReplies(ctx context.Context, pool *pgxpool.Pool, parentID int64, 
 		TotalReplies: totalReplies,
 	}, nil
 }
+
+// ListCommentsModeration lists and searches comments across all media for moderator/admin/owner dashboards.
+func ListCommentsModeration(ctx context.Context, pool *pgxpool.Pool, tracker, search string, userID *int64, deletedOnly *bool, page, limit int) ([]*Comment, int, error) {
+	var uid int64
+	if userID != nil {
+		uid = *userID
+	}
+	var total int
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*)
+		 FROM comments c
+		 WHERE ($1 = '' OR c.source_provider = $1)
+		   AND ($2 = 0 OR c.user_id = $2)
+		   AND ($3::bool IS NULL OR ($3 = TRUE AND c.deleted_at IS NOT NULL) OR ($3 = FALSE AND c.deleted_at IS NULL))
+		   AND ($4 = '' OR lower(c.content) LIKE '%' || lower($4) || '%')`,
+		tracker, uid, deletedOnly, search,
+	).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	offset := (page - 1) * limit
+	rows, err := pool.Query(
+		ctx,
+		`SELECT c.id, c.media_id, c.user_id, c.client_id, c.source_provider, c.parent_id, c.depth,
+		        c.content, c.tag, c.labels, c.pinned, c.pinned_at, c.locked, c.locked_at,
+		        c.edited_at, c.edit_count, c.deleted_at, c.moderation_action,
+		        c.upvotes, c.downvotes, c.vote_score,
+		        c.original_language, c.translated_content, c.translated_at,
+		        c.created_at, c.updated_at,
+		        u.username, u.avatar_url, u.banner_url, u.role,
+		        u.avatar_decoration, u.banner_theme, u.nameplate_theme, u.profile_effect_url,
+		        GREATEST(
+		            (SELECT COUNT(*)::int FROM comments rc WHERE rc.parent_id = c.id AND rc.deleted_at IS NULL),
+		            COALESCE((SELECT dm.dantotsu_reply_count FROM dantotsu_id_mappings dm WHERE dm.comment_id = c.id), 0)
+		        ) AS reply_count,
+		        NULL::smallint
+		 FROM comments c
+		 JOIN users u ON u.id = c.user_id
+		 WHERE ($1 = '' OR c.source_provider = $1)
+		   AND ($2 = 0 OR c.user_id = $2)
+		   AND ($3::bool IS NULL OR ($3 = TRUE AND c.deleted_at IS NOT NULL) OR ($3 = FALSE AND c.deleted_at IS NULL))
+		   AND ($4 = '' OR lower(c.content) LIKE '%' || lower($4) || '%')
+		 ORDER BY c.created_at DESC
+		 LIMIT $5 OFFSET $6`,
+		tracker, uid, deletedOnly, search, limit, offset,
+	)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	out := make([]*Comment, 0)
+	for rows.Next() {
+		c, err := scanComment(rows, false, true)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if err := attachLinkedAccounts(ctx, pool, out); err != nil {
+		return nil, 0, err
+	}
+	if err := AttachCommentMediaIDs(ctx, pool, out); err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}

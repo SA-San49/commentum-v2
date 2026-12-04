@@ -442,3 +442,50 @@ func (h *OpsHandler) authorizeBackup(r *http.Request) bool {
 	}
 	return false
 }
+
+func (h *OpsHandler) ListDiscordServers(w http.ResponseWriter, r *http.Request) {
+	servers, err := db.ListAllDiscordServers(r.Context(), h.pool)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list discord servers")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "servers": servers})
+}
+
+type updateDiscordServerRequest struct {
+	UserActivityChannelID *string      `json:"user_activity_channel_id"`
+	UpdatesChannelID      *string      `json:"updates_channel_id"`
+	ModerationChannelID   *string      `json:"moderation_channel_id"`
+	ClientsChannelID      *string      `json:"clients_channel_id"`
+	RoleRequestsChannelID *string      `json:"role_requests_channel_id"`
+	Enabled               *db.BoolFlag `json:"enabled"`
+	NotificationTypes     []string     `json:"notification_types"`
+}
+
+func (h *OpsHandler) UpdateDiscordServer(w http.ResponseWriter, r *http.Request) {
+	guildID := strings.TrimSpace(r.PathValue("guild_id"))
+	if guildID == "" {
+		writeError(w, http.StatusBadRequest, "guild_id is required")
+		return
+	}
+	var req updateDiscordServerRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	var enabledBool *bool
+	if req.Enabled != nil {
+		b := bool(*req.Enabled)
+		enabledBool = &b
+	}
+	updated, err := db.UpsertDiscordServerConfig(
+		r.Context(), h.pool, guildID, "",
+		req.UserActivityChannelID, req.UpdatesChannelID, req.ModerationChannelID,
+		req.ClientsChannelID, req.RoleRequestsChannelID, enabledBool, req.NotificationTypes,
+	)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update discord server config")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "server": updated})
+}

@@ -275,6 +275,64 @@ func (s *Service) SendDirectMessage(ctx context.Context, discordUserID string, e
 	return err
 }
 
+type DiscordUserProfile struct {
+	ID                  string `json:"discord_user_id"`
+	Username            string `json:"username"`
+	GlobalName          string `json:"global_name,omitempty"`
+	AvatarURL           string `json:"avatar_url,omitempty"`
+	BannerURL           string `json:"banner_url,omitempty"`
+	AvatarDecorationURL string `json:"avatar_decoration_url,omitempty"`
+	BannerColor         string `json:"banner_color,omitempty"`
+}
+
+// LookupUser fetches a Discord user's profile and builds CDN URLs via the bot token.
+func (s *Service) LookupUser(ctx context.Context, discordUserID string) (*DiscordUserProfile, error) {
+	discordUserID = strings.TrimSpace(discordUserID)
+	if discordUserID == "" || s.botToken == "" {
+		return nil, fmt.Errorf("discord_user_id and bot token are required")
+	}
+	var raw struct {
+		ID                   string `json:"id"`
+		Username             string `json:"username"`
+		GlobalName           string `json:"global_name"`
+		Avatar               string `json:"avatar"`
+		Banner               string `json:"banner"`
+		BannerColor          string `json:"banner_color"`
+		AvatarDecorationData *struct {
+			Asset string `json:"asset"`
+		} `json:"avatar_decoration_data"`
+	}
+	if err := s.doDiscordJSON(ctx, http.MethodGet, "/users/"+discordUserID, nil, &raw); err != nil {
+		return nil, err
+	}
+	if raw.ID == "" {
+		return nil, fmt.Errorf("discord user not found")
+	}
+	cdnAsset := func(folder, hash string) string {
+		if hash == "" {
+			return ""
+		}
+		ext := "png"
+		if strings.HasPrefix(hash, "a_") {
+			ext = "gif"
+		}
+		return fmt.Sprintf("https://cdn.discordapp.com/%s/%s/%s.%s", folder, raw.ID, hash, ext)
+	}
+	var decoURL string
+	if raw.AvatarDecorationData != nil && raw.AvatarDecorationData.Asset != "" {
+		decoURL = fmt.Sprintf("https://cdn.discordapp.com/avatar-decoration-presets/%s.png", raw.AvatarDecorationData.Asset)
+	}
+	return &DiscordUserProfile{
+		ID:                  raw.ID,
+		Username:            raw.Username,
+		GlobalName:          raw.GlobalName,
+		AvatarURL:           cdnAsset("avatars", raw.Avatar),
+		BannerURL:           cdnAsset("banners", raw.Banner),
+		AvatarDecorationURL: decoURL,
+		BannerColor:         raw.BannerColor,
+	}, nil
+}
+
 type GuildSetupResult struct {
 	GuildID           string `json:"guild_id"`
 	GuildName         string `json:"guild_name"`

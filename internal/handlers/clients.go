@@ -8,6 +8,7 @@ import (
 
 	"commentum/internal/auth"
 	"commentum/internal/db"
+	"commentum/internal/discord"
 	"commentum/internal/middleware"
 	"commentum/internal/providers"
 
@@ -27,13 +28,14 @@ var validPlatforms = map[string]bool{
 }
 
 type ClientsHandler struct {
-	pool      *pgxpool.Pool
-	verifier  *providers.Verifier
-	jwtSecret []byte
+	pool       *pgxpool.Pool
+	verifier   *providers.Verifier
+	jwtSecret  []byte
+	discordSvc *discord.Service
 }
 
-func NewClientsHandler(pool *pgxpool.Pool, verifier *providers.Verifier, jwtSecret []byte) *ClientsHandler {
-	return &ClientsHandler{pool: pool, verifier: verifier, jwtSecret: jwtSecret}
+func NewClientsHandler(pool *pgxpool.Pool, verifier *providers.Verifier, jwtSecret []byte, discordSvc *discord.Service) *ClientsHandler {
+	return &ClientsHandler{pool: pool, verifier: verifier, jwtSecret: jwtSecret, discordSvc: discordSvc}
 }
 
 type createClientRequest struct {
@@ -275,6 +277,63 @@ func (h *ClientsHandler) RotateAPIToken(w http.ResponseWriter, r *http.Request) 
 		"app":       updated,
 		"api_token": newToken,
 		"note":      "Use this token in the X-Api-Token header. Keep it private.",
+	})
+}
+
+type setupDiscordRequest struct {
+	GuildID string `json:"guild_id"`
+}
+
+func (h *ClientsHandler) SetupDiscord(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.UserFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	clientID, err := parsePositiveID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid client id")
+		return
+	}
+	existing, err := db.GetClientByID(r.Context(), h.pool, clientID)
+	if err != nil {
+		if errors.Is(err, db.ErrClientNotFound) {
+			writeError(w, http.StatusNotFound, "client not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to fetch client")
+		return
+	}
+	if !canManageClient(user, existing) {
+		writeError(w, http.StatusForbidden, "you do not own this app")
+		return
+	}
+
+	var req setupDiscordRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	req.GuildID = strings.TrimSpace(req.GuildID)
+	if req.GuildID == "" {
+		writeError(w, http.StatusBadRequest, "guild_id is required")
+		return
+	}
+	if h.discordSvc == nil {
+		writeError(w, http.StatusServiceUnavailable, "Discord integration is not configured")
+		return
+	}
+
+	setup, err := h.discordSvc.SetupServerForApp(r.Context(), req.GuildID, existing.Name, &existing.ID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"setup":   setup,
 	})
 }
 
