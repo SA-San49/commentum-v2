@@ -57,7 +57,7 @@ func (h *DeveloperHandler) OAuthURL(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":      true,
-		"provider":     res.Provider,
+		"tracker":      res.Provider,
 		"auth_url":     res.AuthURL,
 		"state":        res.State,
 		"redirect_uri": res.RedirectURI,

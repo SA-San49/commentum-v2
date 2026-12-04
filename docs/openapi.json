@@ -76,17 +76,17 @@
           "username": { "type": "string" },
           "avatar_url": { "type": "string", "nullable": true },
           "banner_url": { "type": "string", "nullable": true },
-          "is_primary": { "type": "boolean" },
+          "is_primary": { "type": "integer", "enum": [0, 1] },
           "linked_at": { "type": "string", "format": "date-time" }
         }
       },
       "Restrictions": {
         "type": "object",
         "properties": {
-          "banned": { "type": "boolean" },
+          "banned": { "type": "integer", "enum": [0, 1] },
           "banned_until": { "type": "string", "format": "date-time", "nullable": true },
           "banned_reason": { "type": "string", "nullable": true },
-          "muted": { "type": "boolean" },
+          "muted": { "type": "integer", "enum": [0, 1] },
           "muted_until": { "type": "string", "format": "date-time", "nullable": true },
           "muted_reason": { "type": "string", "nullable": true },
           "warnings_count": { "type": "integer" }
@@ -109,7 +109,11 @@
           "avatar_url": { "type": "string", "nullable": true },
           "banner_url": { "type": "string", "nullable": true },
           "primary_tracker": { "type": "string", "enum": ["anilist", "mal", "simkl"] },
-          "role": { "type": "string", "enum": ["user", "app_owner", "moderator", "admin", "super_admin", "owner"] },
+          "is_mod": { "type": "integer", "enum": [0, 1], "description": "1 if user is a moderator, otherwise 0" },
+          "is_admin": { "type": "integer", "enum": [0, 1], "description": "1 if user is an administrator, otherwise 0" },
+          "is_super_admin": { "type": "integer", "enum": [0, 1], "description": "1 if user is a super admin, otherwise 0" },
+          "is_owner": { "type": "integer", "enum": [0, 1], "description": "1 if user is platform owner, otherwise 0" },
+          "is_app_owner": { "type": "integer", "enum": [0, 1], "description": "1 if user is an app owner, otherwise 0" },
           "restrictions": { "$ref": "#/components/schemas/Restrictions" },
           "customizations": { "$ref": "#/components/schemas/Customizations" },
           "linked_accounts": {
@@ -141,7 +145,11 @@
           "username": { "type": "string" },
           "avatar_url": { "type": "string", "nullable": true },
           "banner_url": { "type": "string", "nullable": true },
-          "role": { "type": "string" },
+          "is_mod": { "type": "integer", "enum": [0, 1], "description": "1 if author is a moderator, otherwise 0" },
+          "is_admin": { "type": "integer", "enum": [0, 1], "description": "1 if author is an administrator, otherwise 0" },
+          "is_super_admin": { "type": "integer", "enum": [0, 1], "description": "1 if author is a super admin, otherwise 0" },
+          "is_owner": { "type": "integer", "enum": [0, 1], "description": "1 if author is platform owner, otherwise 0" },
+          "is_app_owner": { "type": "integer", "enum": [0, 1], "description": "1 if author is an app owner, otherwise 0" },
           "customizations": { "$ref": "#/components/schemas/Customizations" },
           "badges": { "type": "array", "items": { "$ref": "#/components/schemas/Badge" } },
           "linked_accounts": {
@@ -161,20 +169,20 @@
           "content": { "type": "string" },
           "tag": { "type": "integer", "nullable": true, "description": "Episode or chapter number" },
           "labels": { "type": "array", "items": { "type": "string" }, "example": ["general", "review"] },
-          "pinned": { "type": "boolean" },
+          "pinned": { "type": "integer", "enum": [0, 1], "description": "1 if pinned, otherwise 0" },
           "pinned_at": { "type": "string", "format": "date-time", "nullable": true },
-          "locked": { "type": "boolean" },
+          "locked": { "type": "integer", "enum": [0, 1], "description": "1 if thread locked, otherwise 0" },
           "locked_at": { "type": "string", "format": "date-time", "nullable": true },
-          "edited": { "type": "boolean" },
+          "edited": { "type": "integer", "enum": [0, 1], "description": "1 if edited, otherwise 0" },
           "edited_at": { "type": "string", "format": "date-time", "nullable": true },
           "edit_count": { "type": "integer" },
-          "deleted": { "type": "boolean" },
+          "deleted": { "type": "integer", "enum": [0, 1], "description": "1 if deleted by author or moderation, otherwise 0" },
           "deleted_at": { "type": "string", "format": "date-time", "nullable": true },
           "moderation_action": { "type": "string", "nullable": true },
           "upvotes": { "type": "integer" },
           "downvotes": { "type": "integer" },
           "vote_score": { "type": "integer" },
-          "my_vote": { "type": "integer", "enum": [-1, 1], "nullable": true },
+          "my_vote": { "type": "integer", "enum": [-1, 0, 1], "nullable": true, "description": "Current user's vote state: 1 (upvote), -1 (downvote), or 0 / null (neutral)" },
           "original_language": { "type": "string", "nullable": true },
           "language_name": { "type": "string", "nullable": true },
           "translated_content": { "type": "string", "nullable": true },
@@ -229,7 +237,7 @@
           "comment_id": { "type": "integer", "format": "int64", "nullable": true },
           "media_ids": { "type": "object", "additionalProperties": { "type": "string" }, "nullable": true, "description": "Mapped external media IDs keyed by tracker" },
           "metadata": { "type": "object" },
-          "is_read": { "type": "boolean" },
+          "is_read": { "type": "integer", "enum": [0, 1] },
           "read_at": { "type": "string", "format": "date-time", "nullable": true },
           "created_at": { "type": "string", "format": "date-time" }
         }
@@ -237,13 +245,13 @@
       "NotificationPreferences": {
         "type": "object",
         "properties": {
-          "notify_on_reply": { "type": "boolean" },
-          "notify_on_vote": { "type": "boolean" },
-          "notify_on_mention": { "type": "boolean" },
-          "notify_on_announcement": { "type": "boolean" },
-          "notify_on_recent_comment": { "type": "boolean" },
-          "notify_on_comment_delete": { "type": "boolean" },
-          "notify_on_mod_action": { "type": "boolean" }
+          "notify_on_reply": { "type": "integer", "enum": [0, 1] },
+          "notify_on_vote": { "type": "integer", "enum": [0, 1] },
+          "notify_on_mention": { "type": "integer", "enum": [0, 1] },
+          "notify_on_announcement": { "type": "integer", "enum": [0, 1] },
+          "notify_on_recent_comment": { "type": "integer", "enum": [0, 1] },
+          "notify_on_comment_delete": { "type": "integer", "enum": [0, 1] },
+          "notify_on_mod_action": { "type": "integer", "enum": [0, 1] }
         }
       },
       "Announcement": {
@@ -260,12 +268,12 @@
           "priority": { "type": "integer" },
           "target_roles": { "type": "array", "items": { "type": "string" } },
           "status": { "type": "string", "enum": ["draft", "published", "archived"] },
-          "pinned": { "type": "boolean" },
-          "featured": { "type": "boolean" },
+          "pinned": { "type": "integer", "enum": [0, 1] },
+          "featured": { "type": "integer", "enum": [0, 1] },
           "published_at": { "type": "string", "format": "date-time", "nullable": true },
           "expires_at": { "type": "string", "format": "date-time", "nullable": true },
           "view_count": { "type": "integer" },
-          "is_read": { "type": "boolean", "nullable": true },
+          "is_read": { "type": "integer", "enum": [0, 1], "nullable": true },
           "created_at": { "type": "string", "format": "date-time" },
           "updated_at": { "type": "string", "format": "date-time" }
         }

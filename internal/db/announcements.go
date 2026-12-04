@@ -26,12 +26,12 @@ type Announcement struct {
 	Priority         int        `json:"priority"`
 	TargetRoles      []string   `json:"target_roles"`
 	Status           string     `json:"status"`
-	Pinned           bool       `json:"pinned"`
-	Featured         bool       `json:"featured"`
+	Pinned           BoolFlag   `json:"pinned"`
+	Featured         BoolFlag   `json:"featured"`
 	PublishedAt      *time.Time `json:"published_at,omitempty"`
 	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
 	ViewCount        int        `json:"view_count"`
-	IsRead           *bool      `json:"is_read,omitempty"`
+	IsRead           *BoolFlag  `json:"is_read,omitempty"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
 }
@@ -94,7 +94,7 @@ func ListAnnouncements(ctx context.Context, pool *pgxpool.Pool, clientID int64, 
 			return nil, 0, 0, err
 		}
 		if viewerID != nil {
-			r := read
+			r := BoolFlag(read)
 			a.IsRead = &r
 		}
 		items = append(items, a)
@@ -168,7 +168,8 @@ func GetAnnouncementByID(ctx context.Context, pool *pgxpool.Pool, id int64, view
 		return nil, err
 	}
 	if viewerID != nil {
-		a.IsRead = &read
+		r := BoolFlag(read)
+		a.IsRead = &r
 	}
 	return &a, nil
 }
@@ -214,8 +215,8 @@ type CreateAnnouncementParams struct {
 	Category         string
 	Priority         int
 	TargetRoles      []string
-	Pinned           bool
-	Featured         bool
+	Pinned           BoolFlag
+	Featured         BoolFlag
 	Publish          bool
 	ExpiresAt        *time.Time
 }
@@ -258,8 +259,8 @@ type UpdateAnnouncementParams struct {
 	Category         *string
 	Priority         *int
 	TargetRoles      []string
-	Pinned           *bool
-	Featured         *bool
+	Pinned           *BoolFlag
+	Featured         *BoolFlag
 	ExpiresAt        *time.Time
 }
 

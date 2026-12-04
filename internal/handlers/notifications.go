@@ -145,13 +145,13 @@ func (h *NotificationsHandler) GetPreferences(w http.ResponseWriter, r *http.Req
 }
 
 type updatePrefsRequest struct {
-	NotifyOnReply         *bool `json:"notify_on_reply"`
-	NotifyOnVote          *bool `json:"notify_on_vote"`
-	NotifyOnMention       *bool `json:"notify_on_mention"`
-	NotifyOnAnnouncement  *bool `json:"notify_on_announcement"`
-	NotifyOnRecentComment *bool `json:"notify_on_recent_comment"`
-	NotifyOnCommentDelete *bool `json:"notify_on_comment_delete"`
-	NotifyOnModAction     *bool `json:"notify_on_mod_action"`
+	NotifyOnReply         *db.BoolFlag `json:"notify_on_reply"`
+	NotifyOnVote          *db.BoolFlag `json:"notify_on_vote"`
+	NotifyOnMention       *db.BoolFlag `json:"notify_on_mention"`
+	NotifyOnAnnouncement  *db.BoolFlag `json:"notify_on_announcement"`
+	NotifyOnRecentComment *db.BoolFlag `json:"notify_on_recent_comment"`
+	NotifyOnCommentDelete *db.BoolFlag `json:"notify_on_comment_delete"`
+	NotifyOnModAction     *db.BoolFlag `json:"notify_on_mod_action"`
 }
 
 func (h *NotificationsHandler) UpdatePreferences(w http.ResponseWriter, r *http.Request) {

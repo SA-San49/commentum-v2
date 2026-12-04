@@ -36,7 +36,8 @@ type CommentAuthor struct {
 	Username       string                    `json:"username"`
 	AvatarURL      *string                   `json:"avatar_url,omitempty"`
 	BannerURL      *string                   `json:"banner_url,omitempty"`
-	Role           string                    `json:"role"`
+	Role           string                    `json:"-"`
+	RoleFlags
 	Customizations Customizations            `json:"customizations"`
 	Badges         []badges.Badge            `json:"badges,omitempty"`
 	LinkedAccounts map[string]LinkedProvider `json:"linked_accounts,omitempty"`
@@ -48,19 +49,19 @@ type Comment struct {
 	ClientID          int64             `json:"-"`
 	SourceProvider    string            `json:"tracker"`
 	MediaIDs          map[string]string `json:"media_ids,omitempty"`
-	ParentID          *int64         `json:"parent_id,omitempty"`
-	Depth             int            `json:"depth"`
-	Content           string         `json:"content"`
-	Tag               *int           `json:"tag,omitempty"`
-	Labels            []string       `json:"labels"`
-	Pinned            bool           `json:"pinned"`
-	PinnedAt          *time.Time     `json:"pinned_at,omitempty"`
-	Locked            bool           `json:"locked"`
-	LockedAt          *time.Time     `json:"locked_at,omitempty"`
-	Edited            bool           `json:"edited"`
-	EditedAt          *time.Time     `json:"edited_at,omitempty"`
-	EditCount         int            `json:"edit_count"`
-	Deleted           bool           `json:"deleted"`
+	ParentID          *int64            `json:"parent_id,omitempty"`
+	Depth             int               `json:"depth"`
+	Content           string            `json:"content"`
+	Tag               *int              `json:"tag,omitempty"`
+	Labels            []string          `json:"labels"`
+	Pinned            BoolFlag          `json:"pinned"`
+	PinnedAt          *time.Time        `json:"pinned_at,omitempty"`
+	Locked            BoolFlag          `json:"locked"`
+	LockedAt          *time.Time        `json:"locked_at,omitempty"`
+	Edited            BoolFlag          `json:"edited"`
+	EditedAt          *time.Time        `json:"edited_at,omitempty"`
+	EditCount         int               `json:"edit_count"`
+	Deleted           BoolFlag          `json:"deleted"`
 	DeletedAt         *time.Time     `json:"deleted_at,omitempty"`
 	ModerationAction  *string        `json:"moderation_action,omitempty"`
 	Upvotes           int            `json:"upvotes"`
@@ -613,7 +614,7 @@ type MediaCommentsResult struct {
 	MediaID    *int64            `json:"-"`
 	Tracker    string            `json:"tracker"`
 	MediaIDs   map[string]string `json:"media_ids"`
-	Merged     bool              `json:"merged"`
+	Merged     BoolFlag          `json:"merged"`
 	Comments   []*Comment        `json:"comments"`
 	TotalRoots int               `json:"total_roots"`
 	TotalCount int               `json:"total_comments"`
@@ -628,7 +629,7 @@ func GetMediaComments(ctx context.Context, pool *pgxpool.Pool, q MediaCommentsQu
 			return &MediaCommentsResult{
 				Tracker:  q.Provider,
 				MediaIDs: map[string]string{q.Provider: q.ExternalID},
-				Merged:   q.Merge,
+				Merged:   BoolFlag(q.Merge),
 				Comments: []*Comment{},
 			}, nil
 		}
@@ -750,7 +751,7 @@ func GetMediaComments(ctx context.Context, pool *pgxpool.Pool, q MediaCommentsQu
 		MediaID:    &mediaID,
 		Tracker:    q.Provider,
 		MediaIDs:   mediaIDs,
-		Merged:     q.Merge,
+		Merged:     BoolFlag(q.Merge),
 		Comments:   roots,
 		TotalRoots: totalRoots,
 		TotalCount: totalCount,
@@ -794,8 +795,8 @@ func scanComment(row pgx.Row, hasViewer bool, decorationsEnabled bool) (*Comment
 		return nil, err
 	}
 
-	c.Edited = c.EditedAt != nil
-	c.Deleted = c.DeletedAt != nil
+	c.Edited = BoolFlag(c.EditedAt != nil)
+	c.Deleted = BoolFlag(c.DeletedAt != nil)
 	if c.OriginalLanguage != nil && *c.OriginalLanguage != "" {
 		ln := translate.LanguageName(*c.OriginalLanguage)
 		c.LanguageName = &ln
@@ -816,6 +817,7 @@ func scanComment(row pgx.Row, hasViewer bool, decorationsEnabled bool) (*Comment
 		c.Author = nil
 	} else {
 		author.ID = c.userID
+		author.RoleFlags = ResolveRoleFlags(author.Role)
 		if !decorationsEnabled {
 			author.Customizations.AvatarDecoration = nil
 		}

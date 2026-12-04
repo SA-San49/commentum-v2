@@ -43,7 +43,7 @@ func (h *PointsHandler) Leaderboard(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":             true,
-		"decorations_enabled": rt.DecorationsEnabled,
+		"decorations_enabled": db.BoolFlag(rt.DecorationsEnabled),
 		"leaderboard":         entries,
 		"total":               total,
 		"page":                page,

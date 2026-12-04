@@ -647,7 +647,8 @@ type PublicUserSummary struct {
 	Username        string  `json:"username"`
 	AvatarURL       *string `json:"avatar_url,omitempty"`
 	PrimaryProvider string  `json:"primary_tracker"`
-	Role            string  `json:"role"`
+	Role            string  `json:"-"`
+	RoleFlags
 }
 
 func SearchUsersPublic(ctx context.Context, pool *pgxpool.Pool, query string, limit int) ([]PublicUserSummary, error) {
@@ -672,6 +673,7 @@ func SearchUsersPublic(ctx context.Context, pool *pgxpool.Pool, query string, li
 		if err := rows.Scan(&u.ID, &u.Username, &u.AvatarURL, &u.PrimaryProvider, &u.Role); err != nil {
 			return nil, err
 		}
+		u.RoleFlags = ResolveRoleFlags(u.Role)
 		out = append(out, u)
 	}
 	return out, rows.Err()
@@ -735,8 +737,9 @@ func ListUsersAdmin(ctx context.Context, pool *pgxpool.Pool, roleFilter, search 
 		); err != nil {
 			return nil, 0, err
 		}
-		u.Restrictions.Banned = isActiveRestriction(bannedAt, u.Restrictions.BannedUntil, now)
-		u.Restrictions.Muted = isActiveRestriction(mutedAt, u.Restrictions.MutedUntil, now)
+		u.RoleFlags = ResolveRoleFlags(u.Role)
+		u.Restrictions.Banned = BoolFlag(isActiveRestriction(bannedAt, u.Restrictions.BannedUntil, now))
+		u.Restrictions.Muted = BoolFlag(isActiveRestriction(mutedAt, u.Restrictions.MutedUntil, now))
 		users = append(users, u)
 	}
 	return users, total, rows.Err()

@@ -159,7 +159,7 @@ func (h *MediaHandler) GetComments(w http.ResponseWriter, r *http.Request) {
 		"tracker":             provider,
 		"media_ids":           mediaIDs,
 		"merged":              res.Merged,
-		"decorations_enabled": cfg.DecorationsEnabled,
+		"decorations_enabled": db.BoolFlag(cfg.DecorationsEnabled),
 		"comments":            res.Comments,
 		"stats": map[string]any{
 			"comment_count":   res.TotalCount,
@@ -171,7 +171,7 @@ func (h *MediaHandler) GetComments(w http.ResponseWriter, r *http.Request) {
 		"pagination": map[string]any{
 			"page":        page,
 			"limit":       limit,
-			"paginated":   paginate,
+			"paginated":   db.BoolFlag(paginate),
 			"total_roots": res.TotalRoots,
 			"total_pages": totalPages,
 		},

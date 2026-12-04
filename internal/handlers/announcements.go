@@ -159,17 +159,17 @@ func (h *AnnouncementsHandler) MarkRead(w http.ResponseWriter, r *http.Request) 
 }
 
 type createAnnouncementRequest struct {
-	Global           bool       `json:"global"`
-	Title            string     `json:"title"`
-	ShortDescription string     `json:"short_description"`
-	FullContent      string     `json:"full_content"`
-	Category         string     `json:"category"`
-	Priority         int        `json:"priority"`
-	TargetRoles      []string   `json:"target_roles"`
-	Pinned           bool       `json:"pinned"`
-	Featured         bool       `json:"featured"`
-	Publish          bool       `json:"publish"`
-	ExpiresAt        *time.Time `json:"expires_at"`
+	Global           db.BoolFlag `json:"global"`
+	Title            string      `json:"title"`
+	ShortDescription string      `json:"short_description"`
+	FullContent      string      `json:"full_content"`
+	Category         string      `json:"category"`
+	Priority         int         `json:"priority"`
+	TargetRoles      []string    `json:"target_roles"`
+	Pinned           db.BoolFlag `json:"pinned"`
+	Featured         db.BoolFlag `json:"featured"`
+	Publish          db.BoolFlag `json:"publish"`
+	ExpiresAt        *time.Time  `json:"expires_at"`
 }
 
 func (h *AnnouncementsHandler) Create(w http.ResponseWriter, r *http.Request) {
@@ -222,7 +222,7 @@ func (h *AnnouncementsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		TargetRoles:      req.TargetRoles,
 		Pinned:           req.Pinned,
 		Featured:         req.Featured,
-		Publish:          req.Publish,
+		Publish:          bool(req.Publish),
 		ExpiresAt:        req.ExpiresAt,
 	})
 	if err != nil {
@@ -244,8 +244,8 @@ type updateAnnouncementRequest struct {
 	Category         *string    `json:"category"`
 	Priority         *int       `json:"priority"`
 	TargetRoles      []string   `json:"target_roles"`
-	Pinned           *bool      `json:"pinned"`
-	Featured         *bool      `json:"featured"`
+	Pinned           *db.BoolFlag `json:"pinned"`
+	Featured         *db.BoolFlag `json:"featured"`
 	ExpiresAt        *time.Time `json:"expires_at"`
 }
 

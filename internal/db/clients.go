@@ -191,7 +191,8 @@ type ClientOwnerInfo struct {
 	ID              int64                     `json:"id"`
 	Username        string                    `json:"username"`
 	AvatarURL       *string                   `json:"avatar_url,omitempty"`
-	Role            string                    `json:"role"`
+	Role            string                    `json:"-"`
+	RoleFlags
 	PrimaryProvider string                    `json:"primary_tracker"`
 	LinkedAccounts  map[string]LinkedProvider `json:"linked_accounts"`
 }
@@ -327,6 +328,7 @@ func ListAllClientsWithOwners(ctx context.Context, pool *pgxpool.Pool, statusFil
 				Username:        ownerName,
 				AvatarURL:       ownerAvatar,
 				Role:            ownerRole,
+				RoleFlags:       ResolveRoleFlags(ownerRole),
 				PrimaryProvider: ownerTracker,
 				LinkedAccounts:  make(map[string]LinkedProvider),
 			}

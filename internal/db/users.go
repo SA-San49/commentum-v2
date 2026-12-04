@@ -25,15 +25,15 @@ type LinkedProvider struct {
 	Username       string    `json:"username"`
 	AvatarURL      *string   `json:"avatar_url,omitempty"`
 	BannerURL      *string   `json:"banner_url,omitempty"`
-	IsPrimary      bool      `json:"is_primary"`
+	IsPrimary      BoolFlag  `json:"is_primary"`
 	LinkedAt       time.Time `json:"linked_at"`
 }
 
 type RestrictionStatus struct {
-	Banned       bool       `json:"banned"`
+	Banned       BoolFlag   `json:"banned"`
 	BannedUntil  *time.Time `json:"banned_until,omitempty"`
 	BannedReason *string    `json:"banned_reason,omitempty"`
-	Muted        bool       `json:"muted"`
+	Muted        BoolFlag   `json:"muted"`
 	MutedUntil   *time.Time `json:"muted_until,omitempty"`
 	MutedReason  *string    `json:"muted_reason,omitempty"`
 	Warnings     int        `json:"warnings_count"`
@@ -52,7 +52,8 @@ type UserProfile struct {
 	AvatarURL       *string                   `json:"avatar_url,omitempty"`
 	BannerURL       *string                   `json:"banner_url,omitempty"`
 	PrimaryProvider string                    `json:"primary_tracker"`
-	Role            string                    `json:"role"`
+	Role            string                    `json:"-"`
+	RoleFlags
 	Restrictions    RestrictionStatus         `json:"restrictions"`
 	Customizations  Customizations            `json:"customizations"`
 	LinkedAccounts  map[string]LinkedProvider `json:"linked_accounts"`
@@ -219,13 +220,14 @@ func GetUserProfile(ctx context.Context, pool *pgxpool.Pool, userID int64) (*Use
 		return nil, err
 	}
 
+	u.RoleFlags = ResolveRoleFlags(u.Role)
 	now := time.Now()
-	u.Restrictions.Banned = isActiveRestriction(bannedAt, u.Restrictions.BannedUntil, now)
+	u.Restrictions.Banned = BoolFlag(isActiveRestriction(bannedAt, u.Restrictions.BannedUntil, now))
 	if !u.Restrictions.Banned {
 		u.Restrictions.BannedUntil = nil
 		u.Restrictions.BannedReason = nil
 	}
-	u.Restrictions.Muted = isActiveRestriction(mutedAt, u.Restrictions.MutedUntil, now)
+	u.Restrictions.Muted = BoolFlag(isActiveRestriction(mutedAt, u.Restrictions.MutedUntil, now))
 	if !u.Restrictions.Muted {
 		u.Restrictions.MutedUntil = nil
 		u.Restrictions.MutedReason = nil

@@ -418,7 +418,7 @@ func (h *CommentsHandler) Translate(w http.ResponseWriter, r *http.Request) {
 			"original_language":  "en",
 			"language_name":      "English",
 			"translated_content": nil,
-			"is_already_target":  true,
+			"is_already_target":  db.BoolFlag(true),
 		})
 		return
 	}
@@ -432,7 +432,7 @@ func (h *CommentsHandler) Translate(w http.ResponseWriter, r *http.Request) {
 			"original_language":  comment.OriginalLanguage,
 			"language_name":      comment.LanguageName,
 			"translated_at":      comment.TranslatedAt,
-			"cached":             true,
+			"cached":             db.BoolFlag(true),
 		})
 		return
 	}
@@ -458,7 +458,7 @@ func (h *CommentsHandler) Translate(w http.ResponseWriter, r *http.Request) {
 		"translated_content": res.TranslatedContent,
 		"original_language":  res.OriginalLanguage,
 		"language_name":      res.LanguageName,
-		"cached":             false,
+		"cached":             db.BoolFlag(false),
 	})
 }
 

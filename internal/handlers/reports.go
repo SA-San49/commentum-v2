@@ -178,9 +178,9 @@ func (h *ReportsHandler) Queue(w http.ResponseWriter, r *http.Request) {
 }
 
 type resolveReportRequest struct {
-	Resolution    string `json:"resolution"`
-	ReviewNotes   string `json:"review_notes"`
-	DeleteComment bool   `json:"delete_comment"`
+	Resolution    string      `json:"resolution"`
+	ReviewNotes   string      `json:"review_notes"`
+	DeleteComment db.BoolFlag `json:"delete_comment"`
 }
 
 func (h *ReportsHandler) Resolve(w http.ResponseWriter, r *http.Request) {
@@ -208,7 +208,7 @@ func (h *ReportsHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := db.ResolveReport(r.Context(), h.pool, reportID, user.ID, res, req.ReviewNotes, req.DeleteComment)
+	updated, err := db.ResolveReport(r.Context(), h.pool, reportID, user.ID, res, req.ReviewNotes, bool(req.DeleteComment))
 	if err != nil {
 		switch {
 		case errors.Is(err, db.ErrReportNotFound):

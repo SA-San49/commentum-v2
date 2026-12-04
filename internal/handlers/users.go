@@ -99,15 +99,19 @@ func (h *UsersHandler) Profile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"user": map[string]any{
-			"id":               target.ID,
-			"username":         target.Username,
-			"avatar_url":       target.AvatarURL,
-			"banner_url":       target.BannerURL,
-			"primary_provider": target.PrimaryProvider,
-			"role":             target.Role,
-			"customizations":   target.Customizations,
-			"linked_accounts":  target.LinkedAccounts,
-			"created_at":       target.CreatedAt,
+			"id":              target.ID,
+			"username":        target.Username,
+			"avatar_url":      target.AvatarURL,
+			"banner_url":      target.BannerURL,
+			"primary_tracker": target.PrimaryProvider,
+			"is_mod":          target.IsMod,
+			"is_admin":        target.IsAdmin,
+			"is_super_admin":  target.IsSuperAdmin,
+			"is_owner":        target.IsOwner,
+			"is_app_owner":    target.IsAppOwner,
+			"customizations":  target.Customizations,
+			"linked_accounts": target.LinkedAccounts,
+			"created_at":      target.CreatedAt,
 		},
 	})
 }
@@ -144,9 +148,9 @@ type durationReasonRequest struct {
 }
 
 type banRequest struct {
-	Reason            string `json:"reason"`
-	DurationHours     int    `json:"duration_hours"`
-	DeleteAllComments bool   `json:"delete_all_comments"`
+	Reason            string      `json:"reason"`
+	DurationHours     int         `json:"duration_hours"`
+	DeleteAllComments db.BoolFlag `json:"delete_all_comments"`
 }
 
 type roleChangeRequest struct {
@@ -333,7 +337,7 @@ func (h *UsersHandler) Ban(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := db.BanUser(r.Context(), h.pool, targetID, actor, req.DurationHours, req.Reason, req.DeleteAllComments)
+	updated, err := db.BanUser(r.Context(), h.pool, targetID, actor, req.DurationHours, req.Reason, bool(req.DeleteAllComments))
 	if err != nil {
 		handleUserModError(w, err)
 		return

@@ -107,10 +107,10 @@ func UpdateUserCustomizations(ctx context.Context, pool *pgxpool.Pool, userID in
 }
 
 type UnlockResult struct {
-	CustomizationID string `json:"customization_id"`
-	PointsSpent     int    `json:"points_spent"`
-	RemainingPoints int64  `json:"remaining_points"`
-	StaffFree       bool   `json:"staff_free,omitempty"`
+	CustomizationID string   `json:"customization_id"`
+	PointsSpent     int      `json:"points_spent"`
+	RemainingPoints int64    `json:"remaining_points"`
+	StaffFree       BoolFlag `json:"staff_free"`
 }
 
 func UnlockCustomization(ctx context.Context, pool *pgxpool.Pool, user *UserProfile, customizationID string) (*UnlockResult, error) {
@@ -195,7 +195,7 @@ func UnlockCustomization(ctx context.Context, pool *pgxpool.Pool, user *UserProf
 		CustomizationID: customizationID,
 		PointsSpent:     cost,
 		RemainingPoints: summary.TotalPoints,
-		StaffFree:       isStaff && pointsReq > 0,
+		StaffFree:       BoolFlag(isStaff && pointsReq > 0),
 	}, nil
 }
 

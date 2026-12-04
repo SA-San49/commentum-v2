@@ -37,7 +37,7 @@ type Report struct {
 type ReportQueueItem struct {
 	Report
 	CommentContent  string            `json:"comment_content"`
-	CommentDeleted  bool              `json:"comment_deleted"`
+	CommentDeleted  BoolFlag          `json:"comment_deleted"`
 	MediaID         int64             `json:"-"`
 	MediaIDs        map[string]string `json:"media_ids,omitempty"`
 	AuthorID        int64             `json:"author_id"`

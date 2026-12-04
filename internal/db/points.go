@@ -19,7 +19,7 @@ var (
 )
 
 type PointsConfig struct {
-	Enabled             bool `json:"enabled"`
+	Enabled             BoolFlag `json:"enabled"`
 	PerComment          int  `json:"per_comment"`
 	PerReply            int  `json:"per_reply"`
 	PerUpvoteReceived   int  `json:"per_upvote_received"`
@@ -59,12 +59,13 @@ type BonusTag struct {
 
 type UserPointsSummary struct {
 	UserID           int64           `json:"user_id"`
-	Role             string          `json:"role"`
+	Role             string          `json:"-"`
+	RoleFlags
 	Points           int64           `json:"points"`
 	RealPoints       int64           `json:"real_points"`
 	TotalPoints      int64           `json:"total_points"`
 	DisplayPoints    string          `json:"display_points"`
-	IsInfinite       bool            `json:"is_infinite"`
+	IsInfinite       BoolFlag        `json:"is_infinite"`
 	Tier             string          `json:"tier"`
 	NextTierAt       *int            `json:"next_tier_at,omitempty"`
 	PointsToNextTier *int64          `json:"points_to_next_tier,omitempty"`
@@ -82,12 +83,13 @@ type LeaderboardEntry struct {
 	Username         string         `json:"username"`
 	AvatarURL        *string        `json:"avatar_url,omitempty"`
 	BannerURL        *string        `json:"banner_url,omitempty"`
-	Role             string         `json:"role"`
+	Role             string         `json:"-"`
+	RoleFlags
 	Customizations   Customizations `json:"customizations"`
 	RealPoints       int64          `json:"real_points"`
 	TotalPoints      int64          `json:"total_points"`
 	DisplayPoints    string         `json:"display_points"`
-	IsInfinite       bool           `json:"is_infinite"`
+	IsInfinite       BoolFlag       `json:"is_infinite"`
 	Tier             string         `json:"tier"`
 	Streak           int            `json:"streak"`
 	LongestStreak    int            `json:"longest_streak"`
@@ -493,11 +495,12 @@ func calculateUserPointsWithConfig(ctx context.Context, tx pgx.Tx, cfg PointsCon
 	return &UserPointsSummary{
 		UserID:           userID,
 		Role:             role,
+		RoleFlags:        ResolveRoleFlags(role),
 		Points:           totalPoints,
 		RealPoints:       realPoints,
 		TotalPoints:      totalPoints,
 		DisplayPoints:    display,
-		IsInfinite:       isInf,
+		IsInfinite:       BoolFlag(isInf),
 		Tier:             tier,
 		NextTierAt:       nextAt,
 		PointsToNextTier: toNext,
@@ -584,7 +587,8 @@ func GetLeaderboard(ctx context.Context, pool *pgxpool.Pool, page, limit int, de
 		if !decorationsEnabled {
 			e.Customizations.AvatarDecoration = nil
 		}
-		e.IsInfinite = e.Role == "owner" || e.Role == "app_owner"
+		e.RoleFlags = ResolveRoleFlags(e.Role)
+		e.IsInfinite = BoolFlag(e.Role == "owner" || e.Role == "app_owner")
 		if e.IsInfinite {
 			e.DisplayPoints = "∞"
 		} else {
@@ -598,12 +602,12 @@ func GetLeaderboard(ctx context.Context, pool *pgxpool.Pool, page, limit int, de
 }
 
 type BatchPointsEntry struct {
-	UserID        int64  `json:"user_id"`
-	RealPoints    int64  `json:"real_points"`
-	TotalPoints   int64  `json:"total_points"`
-	DisplayPoints string `json:"display_points"`
-	IsInfinite    bool   `json:"is_infinite"`
-	Tier          string `json:"tier"`
+	UserID        int64    `json:"user_id"`
+	RealPoints    int64    `json:"real_points"`
+	TotalPoints   int64    `json:"total_points"`
+	DisplayPoints string   `json:"display_points"`
+	IsInfinite    BoolFlag `json:"is_infinite"`
+	Tier          string   `json:"tier"`
 }
 
 func GetBatchUserPoints(ctx context.Context, pool *pgxpool.Pool, userIDs []int64) (map[int64]BatchPointsEntry, error) {
@@ -629,7 +633,7 @@ func GetBatchUserPoints(ctx context.Context, pool *pgxpool.Pool, userIDs []int64
 			return nil, err
 		}
 		e.UserID = uid
-		e.IsInfinite = role == "owner" || role == "app_owner"
+		e.IsInfinite = BoolFlag(role == "owner" || role == "app_owner")
 		if e.IsInfinite {
 			e.DisplayPoints = "∞"
 		} else {

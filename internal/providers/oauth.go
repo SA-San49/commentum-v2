@@ -55,7 +55,7 @@ type OAuthStatePayload struct {
 }
 
 type AuthorizeResult struct {
-	Provider    string `json:"provider"`
+	Provider    string `json:"tracker"`
 	AuthURL     string `json:"auth_url"`
 	State       string `json:"state"`
 	RedirectURI string `json:"redirect_uri"`

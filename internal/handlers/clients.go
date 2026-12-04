@@ -43,6 +43,7 @@ type createClientRequest struct {
 	IconURL        string                 `json:"icon_url"`
 	Platform       string                 `json:"platform"`
 	AllowedOrigins []string               `json:"allowed_origins"`
+	Tracker        string                 `json:"tracker"`
 	Provider       string                 `json:"provider"`
 	AccessToken    string                 `json:"access_token"`
 	Tokens         []providers.TokenInput `json:"tokens"`
@@ -316,7 +317,7 @@ func (h *ClientsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":   true,
 		"client_id": clientID,
-		"deleted":   true,
+		"deleted":   1,
 	})
 }
 
@@ -330,9 +331,13 @@ func (h *ClientsHandler) resolveDeveloper(r *http.Request, req createClientReque
 		return db.GetUserProfile(r.Context(), h.pool, claims.UserID)
 	}
 
-	inputs := collectTokenInputs(req.Provider, req.AccessToken, req.Tokens)
+	rawTracker := req.Tracker
+	if strings.TrimSpace(rawTracker) == "" {
+		rawTracker = req.Provider
+	}
+	inputs := collectTokenInputs(rawTracker, req.AccessToken, req.Tokens)
 	if len(inputs) == 0 {
-		return nil, errors.New("developer authentication required: send Authorization Bearer token or provider token(s)")
+		return nil, errors.New("developer authentication required: send Authorization Bearer token or tracker token(s)")
 	}
 
 	verified, err := h.verifier.VerifyAll(r.Context(), inputs)

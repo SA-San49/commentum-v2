@@ -198,19 +198,19 @@ func shouldNotify(eventType string, p db.NotificationPreferences) bool {
 	}
 	switch meta.Preference {
 	case "notify_on_reply":
-		return p.NotifyOnReply
+		return bool(p.NotifyOnReply)
 	case "notify_on_vote":
-		return p.NotifyOnVote
+		return bool(p.NotifyOnVote)
 	case "notify_on_mention":
-		return p.NotifyOnMention
+		return bool(p.NotifyOnMention)
 	case "notify_on_announcement":
-		return p.NotifyOnAnnouncement
+		return bool(p.NotifyOnAnnouncement)
 	case "notify_on_recent_comment":
-		return p.NotifyOnRecentComment
+		return bool(p.NotifyOnRecentComment)
 	case "notify_on_comment_delete":
-		return p.NotifyOnCommentDelete
+		return bool(p.NotifyOnCommentDelete)
 	case "notify_on_mod_action":
-		return p.NotifyOnModAction
+		return bool(p.NotifyOnModAction)
 	default:
 		return true
 	}

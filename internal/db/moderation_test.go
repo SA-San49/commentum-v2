@@ -71,3 +71,49 @@ func TestExternalMediaIDsJSONHidesInternalIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestIntegerRoleAndBoolFlagsJSON(t *testing.T) {
+	c := Comment{
+		ID:             1,
+		SourceProvider: "anilist",
+		MediaIDs:       map[string]string{"anilist": "21"},
+		Pinned:         BoolFlag(true),
+		Locked:         BoolFlag(false),
+		Edited:         BoolFlag(true),
+		Deleted:        BoolFlag(false),
+		Author: &CommentAuthor{
+			ID:        1,
+			Username:  "moduser",
+			Role:      "moderator",
+			RoleFlags: ResolveRoleFlags("moderator"),
+		},
+	}
+
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatalf("marshal comment: %v", err)
+	}
+	s := string(raw)
+	if strings.Contains(s, `"role"`) {
+		t.Fatalf("expected role text omitted, got %s", s)
+	}
+	if strings.Contains(s, `true`) || strings.Contains(s, `false`) {
+		t.Fatalf("expected 0/1 flags instead of booleans, got %s", s)
+	}
+	for _, want := range []string{`"pinned":1`, `"locked":0`, `"edited":1`, `"deleted":0`, `"is_mod":1`, `"is_admin":0`, `"is_owner":0`} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("expected %s in %s", want, s)
+		}
+	}
+
+	var decoded struct {
+		Pinned BoolFlag `json:"pinned"`
+		Locked BoolFlag `json:"locked"`
+	}
+	if err := json.Unmarshal([]byte(`{"pinned":1,"locked":false}`), &decoded); err != nil {
+		t.Fatalf("unmarshal mixed 0/1 and bool: %v", err)
+	}
+	if !decoded.Pinned || decoded.Locked {
+		t.Fatalf("unexpected decoded flags: %+v", decoded)
+	}
+}

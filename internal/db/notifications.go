@@ -23,20 +23,20 @@ type Notification struct {
 	CommentID   *int64            `json:"comment_id,omitempty"`
 	MediaID     *int64            `json:"-"`
 	MediaIDs    map[string]string `json:"media_ids,omitempty"`
-	Metadata    json.RawMessage `json:"metadata"`
-	IsRead      bool            `json:"is_read"`
-	ReadAt      *time.Time      `json:"read_at,omitempty"`
-	CreatedAt   time.Time       `json:"created_at"`
+	Metadata    json.RawMessage   `json:"metadata"`
+	IsRead      BoolFlag          `json:"is_read"`
+	ReadAt      *time.Time        `json:"read_at,omitempty"`
+	CreatedAt   time.Time         `json:"created_at"`
 }
 
 type NotificationPreferences struct {
-	NotifyOnReply         bool `json:"notify_on_reply"`
-	NotifyOnVote          bool `json:"notify_on_vote"`
-	NotifyOnMention       bool `json:"notify_on_mention"`
-	NotifyOnAnnouncement  bool `json:"notify_on_announcement"`
-	NotifyOnRecentComment bool `json:"notify_on_recent_comment"`
-	NotifyOnCommentDelete bool `json:"notify_on_comment_delete"`
-	NotifyOnModAction     bool `json:"notify_on_mod_action"`
+	NotifyOnReply         BoolFlag `json:"notify_on_reply"`
+	NotifyOnVote          BoolFlag `json:"notify_on_vote"`
+	NotifyOnMention       BoolFlag `json:"notify_on_mention"`
+	NotifyOnAnnouncement  BoolFlag `json:"notify_on_announcement"`
+	NotifyOnRecentComment BoolFlag `json:"notify_on_recent_comment"`
+	NotifyOnCommentDelete BoolFlag `json:"notify_on_comment_delete"`
+	NotifyOnModAction     BoolFlag `json:"notify_on_mod_action"`
 }
 
 type FCMDevice struct {
@@ -46,7 +46,7 @@ type FCMDevice struct {
 	Platform   string          `json:"platform"`
 	DeviceInfo json.RawMessage `json:"device_info,omitempty"`
 	AppVersion *string         `json:"app_version,omitempty"`
-	IsActive   bool            `json:"is_active"`
+	IsActive   BoolFlag        `json:"is_active"`
 	LastUsedAt time.Time       `json:"last_used_at"`
 	CreatedAt  time.Time       `json:"created_at"`
 }
