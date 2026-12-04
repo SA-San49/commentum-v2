@@ -743,9 +743,6 @@ func GetMediaComments(ctx context.Context, pool *pgxpool.Pool, q MediaCommentsQu
 	if len(mediaIDs) == 0 {
 		mediaIDs = map[string]string{q.Provider: q.ExternalID}
 	}
-	for _, c := range roots {
-		c.MediaIDs = mediaIDs
-	}
 
 	return &MediaCommentsResult{
 		MediaID:    &mediaID,
