@@ -20,6 +20,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const discordUserAgent = "DiscordBot (https://commentum.duckdns.org, 3.0.0)"
+
+type EmbedFooter struct {
+	Text string `json:"text"`
+}
+
 type EmbedField struct {
 	Name   string `json:"name"`
 	Value  string `json:"value"`
@@ -31,7 +37,32 @@ type Embed struct {
 	Description string       `json:"description,omitempty"`
 	Color       int          `json:"color,omitempty"`
 	Fields      []EmbedField `json:"fields,omitempty"`
+	Footer      *EmbedFooter `json:"footer,omitempty"`
 	Timestamp   string       `json:"timestamp,omitempty"`
+}
+
+type Button struct {
+	Type     int    `json:"type"`
+	Style    int    `json:"style"`
+	Label    string `json:"label"`
+	CustomID string `json:"custom_id"`
+}
+
+type ActionRow struct {
+	Type       int      `json:"type"`
+	Components []Button `json:"components"`
+}
+
+func RequestActionRow(requestID int64) []ActionRow {
+	return []ActionRow{
+		{
+			Type: 1,
+			Components: []Button{
+				{Type: 2, Style: 3, Label: "Approve", CustomID: fmt.Sprintf("req_approve:%d", requestID)},
+				{Type: 2, Style: 4, Label: "Reject", CustomID: fmt.Sprintf("req_reject:%d", requestID)},
+			},
+		},
+	}
 }
 
 type Service struct {
@@ -106,9 +137,20 @@ func pickChannelForEvent(srv db.DiscordServerConfig, eventType string) string {
 		if srv.UserActivityChannelID != nil {
 			return *srv.UserActivityChannelID
 		}
-	case "vote_cast", "announcement_published", "comment_pinned", "comment_unpinned", "comment_locked", "comment_unlocked":
+	case "vote_cast", "announcement_published", "comment_pinned", "comment_unpinned", "comment_locked", "comment_unlocked", "access_request_reviewed":
 		if srv.UpdatesChannelID != nil {
 			return *srv.UpdatesChannelID
+		}
+	case "client_app_requested":
+		if srv.ClientsChannelID != nil {
+			return *srv.ClientsChannelID
+		}
+	case "role_access_requested":
+		if srv.RoleRequestsChannelID != nil {
+			return *srv.RoleRequestsChannelID
+		}
+		if srv.ClientsChannelID != nil {
+			return *srv.ClientsChannelID
 		}
 	default:
 		if srv.ModerationChannelID != nil {
@@ -127,22 +169,102 @@ func pickChannelForEvent(srv db.DiscordServerConfig, eventType string) string {
 	return ""
 }
 
-func (s *Service) sendChannelEmbed(ctx context.Context, channelID string, embed Embed) error {
-	payload, _ := json.Marshal(map[string]any{"embeds": []Embed{embed}})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("https://discord.com/api/v10/channels/%s/messages", channelID), bytes.NewReader(payload))
+func (s *Service) BotConfigured() bool {
+	return s.botToken != ""
+}
+
+func (s *Service) doDiscordJSON(ctx context.Context, method, path string, body any, out any) error {
+	if s.botToken == "" {
+		return fmt.Errorf("DISCORD_BOT_TOKEN is not configured")
+	}
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "https://discord.com/api/v10"+path, reader)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bot "+s.botToken)
+	req.Header.Set("User-Agent", discordUserAgent)
 
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return fmt.Errorf("discord API %s %s failed (%d): %s", method, path, resp.StatusCode, string(msg))
+	}
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
 	io.Copy(io.Discard, resp.Body)
 	return nil
+}
+
+func (s *Service) sendChannelEmbed(ctx context.Context, channelID string, embed Embed) error {
+	_, err := s.SendChannelMessage(ctx, channelID, embed, nil)
+	return err
+}
+
+func (s *Service) SendChannelMessage(ctx context.Context, channelID string, embed Embed, components []ActionRow) (string, error) {
+	if embed.Timestamp == "" {
+		embed.Timestamp = time.Now().UTC().Format(time.RFC3339)
+	}
+	payload := map[string]any{
+		"embeds": []Embed{embed},
+	}
+	if len(components) > 0 {
+		payload["components"] = components
+	}
+	var res struct {
+		ID string `json:"id"`
+	}
+	if err := s.doDiscordJSON(ctx, http.MethodPost, fmt.Sprintf("/channels/%s/messages", channelID), payload, &res); err != nil {
+		return "", err
+	}
+	return res.ID, nil
+}
+
+func (s *Service) EditChannelMessage(ctx context.Context, channelID, messageID string, embed Embed, components []ActionRow) error {
+	if channelID == "" || messageID == "" {
+		return nil
+	}
+	if embed.Timestamp == "" {
+		embed.Timestamp = time.Now().UTC().Format(time.RFC3339)
+	}
+	if components == nil {
+		components = []ActionRow{}
+	}
+	payload := map[string]any{
+		"embeds":     []Embed{embed},
+		"components": components,
+	}
+	return s.doDiscordJSON(ctx, http.MethodPatch, fmt.Sprintf("/channels/%s/messages/%s", channelID, messageID), payload, nil)
+}
+
+func (s *Service) SendDirectMessage(ctx context.Context, discordUserID string, embed Embed) error {
+	if discordUserID == "" || s.botToken == "" {
+		return nil
+	}
+	var dm struct {
+		ID string `json:"id"`
+	}
+	if err := s.doDiscordJSON(ctx, http.MethodPost, "/users/@me/channels", map[string]string{"recipient_id": discordUserID}, &dm); err != nil {
+		return err
+	}
+	if dm.ID == "" {
+		return nil
+	}
+	_, err := s.SendChannelMessage(ctx, dm.ID, embed, nil)
+	return err
 }
 
 func (s *Service) SyncGlobalCommands(ctx context.Context) error {
@@ -200,29 +322,23 @@ func (s *Service) SyncGlobalCommands(ctx context.Context) error {
 			map[string]any{"name": "role", "description": "Target role", "type": 3, "required": true, "choices": []map[string]string{{"name": "User", "value": "user"}, {"name": "Moderator", "value": "moderator"}, {"name": "Admin", "value": "admin"}, {"name": "Super Admin", "value": "super_admin"}}},
 			strOpt("reason", "Reason", false),
 		}},
-		{"name": "config", "description": "Configure Discord 3-channel logging for this server", "options": []any{
+		{"name": "requests", "description": "View pending app & role access requests (admin+)"},
+		{"name": "approve_request", "description": "Approve an app or role access request", "options": []any{
+			intOpt("request_id", "Access Request ID", true),
+			strOpt("notes", "Optional review notes", false),
+		}},
+		{"name": "reject_request", "description": "Reject an app or role access request", "options": []any{
+			intOpt("request_id", "Access Request ID", true),
+			strOpt("notes", "Rejection reason / notes", false),
+		}},
+		{"name": "config", "description": "Configure Discord logging & request channels for this server", "options": []any{
 			strOpt("activity_channel_id", "Channel ID for comment activity", false),
 			strOpt("updates_channel_id", "Channel ID for votes/pins/announcements", false),
 			strOpt("moderation_channel_id", "Channel ID for moderation logs", false),
+			strOpt("clients_channel_id", "Channel ID for client & access requests", false),
+			strOpt("role_requests_channel_id", "Optional separate channel ID for role requests", false),
 		}},
 	}
 
-	raw, _ := json.Marshal(commands)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, fmt.Sprintf("https://discord.com/api/v10/applications/%s/commands", s.clientID), bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bot "+s.botToken)
-
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("discord sync failed (%d): %s", resp.StatusCode, string(body))
-	}
-	return nil
+	return s.doDiscordJSON(ctx, http.MethodPut, fmt.Sprintf("/applications/%s/commands", s.clientID), commands, nil)
 }

@@ -217,15 +217,26 @@ type CreateAppParams struct {
 
 // CreateAppByAdmin registers an app with a Discord-style api_token and promotes any regular user owner to app_owner.
 func CreateAppByAdmin(ctx context.Context, pool *pgxpool.Pool, p CreateAppParams) (*Client, error) {
-	if p.RateLimitRPM <= 0 {
-		p.RateLimitRPM = 10000
-	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
 
+	c, err := createAppTx(ctx, tx, p)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func createAppTx(ctx context.Context, tx pgx.Tx, p CreateAppParams) (*Client, error) {
+	if p.RateLimitRPM <= 0 {
+		p.RateLimitRPM = 10000
+	}
 	if p.OwnerUserID != nil && *p.OwnerUserID > 0 {
 		var curRole string
 		err := tx.QueryRow(ctx, `SELECT role FROM users WHERE id = $1 FOR UPDATE`, *p.OwnerUserID).Scan(&curRole)
@@ -248,7 +259,7 @@ func CreateAppByAdmin(ctx context.Context, pool *pgxpool.Pool, p CreateAppParams
 	}
 
 	var c Client
-	err = tx.QueryRow(
+	err := tx.QueryRow(
 		ctx,
 		`INSERT INTO clients
 		 (owner_user_id, name, slug, description, website_url, platform, api_token, secret_hash, secret_prefix, status, rate_limit_rpm)
@@ -268,10 +279,6 @@ func CreateAppByAdmin(ctx context.Context, pool *pgxpool.Pool, p CreateAppParams
 	}
 	c.APIToken = p.APIToken
 	c.TokenPreview = prefix
-
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
 	return &c, nil
 }
 

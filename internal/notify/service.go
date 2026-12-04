@@ -55,6 +55,8 @@ var AllTypes = []TypeMeta{
 	{Type: "user_banned", Category: "moderation", Preference: "notify_on_mod_action", ForceSend: true},
 	{Type: "user_unbanned", Category: "moderation", Preference: "notify_on_mod_action", ForceSend: true},
 	{Type: "announcement_published", Category: "announcements", Preference: "notify_on_announcement"},
+	{Type: "access_request_approved", Category: "requests", Preference: "notify_on_mod_action", ForceSend: true},
+	{Type: "access_request_rejected", Category: "requests", Preference: "notify_on_mod_action", ForceSend: true},
 }
 
 var validTypeMap = func() map[string]TypeMeta {

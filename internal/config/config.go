@@ -25,10 +25,12 @@ type Config struct {
 	FCMClientEmail      string
 	FCMPrivateKey       string
 	FCMEnabled          bool
-	DiscordBotToken     string
-	DiscordClientID     string
-	DiscordPublicKey    string
-	DiscordEnabled      bool
+	DiscordBotToken         string
+	DiscordClientID         string
+	DiscordPublicKey        string
+	DiscordEnabled          bool
+	DiscordMainGuildID      string
+	DiscordClientsChannelID string
 	BackupToken         string
 	APIToken            string
 	DantotsuEnabled     bool
@@ -69,10 +71,12 @@ func Load() (*Config, error) {
 		FCMClientEmail:      os.Getenv("FCM_CLIENT_EMAIL"),
 		FCMPrivateKey:       os.Getenv("FCM_PRIVATE_KEY"),
 		FCMEnabled:          getenv("FCM_ENABLED", "true") != "false" && os.Getenv("FCM_PROJECT_ID") != "" && os.Getenv("FCM_CLIENT_EMAIL") != "" && os.Getenv("FCM_PRIVATE_KEY") != "",
-		DiscordBotToken:     os.Getenv("DISCORD_BOT_TOKEN"),
-		DiscordClientID:     os.Getenv("DISCORD_CLIENT_ID"),
-		DiscordPublicKey:    os.Getenv("DISCORD_PUBLIC_KEY"),
-		DiscordEnabled:      getenv("DISCORD_ENABLED", "true") != "false" && (os.Getenv("DISCORD_PUBLIC_KEY") != "" || os.Getenv("DISCORD_BOT_TOKEN") != ""),
+		DiscordBotToken:         os.Getenv("DISCORD_BOT_TOKEN"),
+		DiscordClientID:         os.Getenv("DISCORD_CLIENT_ID"),
+		DiscordPublicKey:        os.Getenv("DISCORD_PUBLIC_KEY"),
+		DiscordEnabled:          getenv("DISCORD_ENABLED", "true") != "false" && (os.Getenv("DISCORD_PUBLIC_KEY") != "" || os.Getenv("DISCORD_BOT_TOKEN") != ""),
+		DiscordMainGuildID:      getenv("DISCORD_MAIN_GUILD_ID", "1464286788272259219"),
+		DiscordClientsChannelID: getenv("DISCORD_CLIENTS_CHANNEL_ID", "1578266498462388334"),
 		BackupToken:         os.Getenv("BACKUP_TOKEN"),
 		APIToken:            os.Getenv("API_TOKEN"),
 		DantotsuEnabled:     getenv("DANTOTSU_SYNC_ENABLED", "true") != "false",

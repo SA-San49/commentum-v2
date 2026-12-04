@@ -77,6 +77,8 @@ func main() {
 	pointsH := handlers.NewPointsHandler(pool, settings)
 	notifsH := handlers.NewNotificationsHandler(pool)
 	annH := handlers.NewAnnouncementsHandler(pool, notifier, discordSvc)
+	clientsH := handlers.NewClientsHandler(pool, verifier, cfg.JWTSecret)
+	reqH := handlers.NewRequestsHandler(pool, cfg, discordSvc, notifier)
 	opsH := handlers.NewOpsHandler(pool, settings, cfg, danSvc)
 
 	mux := http.NewServeMux()
@@ -195,15 +197,26 @@ func main() {
 	mux.Handle("POST /v1/announcements/{id}/archive", chain(annH.Archive, requireClient, requireAuth))
 	mux.Handle("GET /v1/announcements/{id}/analytics", chain(annH.Analytics, requireClient, requireAuth))
 
-	// Discord Bot & 3-Channel Integration (disabled unless DISCORD_ENABLED=true and keys configured)
+	// Access Requests (App X-Api-Token & Role Access) + Approved Developer App Management
+	mux.Handle("POST /v1/requests/app", chain(reqH.SubmitApp, requireClient, requireAuth))
+	mux.Handle("POST /v1/requests/role", chain(reqH.SubmitRole, requireClient, requireAuth))
+	mux.Handle("GET /v1/requests/me", chain(reqH.ListMine, requireClient, requireAuth))
+	mux.Handle("GET /v1/developer/apps", chain(clientsH.List, requireClient, requireAuth))
+	mux.Handle("PATCH /v1/developer/apps/{id}", chain(clientsH.Update, requireClient, requireAuth))
+	mux.Handle("POST /v1/developer/apps/{id}/rotate-token", chain(clientsH.RotateAPIToken, requireClient, requireAuth))
+
+	// Discord Bot & Channel Integration (disabled unless DISCORD_ENABLED=true and keys configured)
 	if cfg.DiscordEnabled {
-		discordH := handlers.NewDiscordHandler(pool, settings, discordSvc)
+		discordH := handlers.NewDiscordHandler(pool, settings, discordSvc, notifier)
 		mux.HandleFunc("POST /v1/discord/interactions", discordH.Interactions)
 		mux.Handle("POST /v1/discord/sync-commands", chain(discordH.SyncCommands, requireClient, requireAuth, requireSuperAdmin))
 	}
 
-	// System Ops (Stats, Runtime Settings, Media Cross-Mappings Sync, CSV Backup)
+	// System Ops (Stats, Apps, Access Requests, Runtime Settings, Media Cross-Mappings Sync, CSV Backup)
 	mux.Handle("GET /v1/ops/stats", chain(opsH.Stats, requireClient))
+	mux.Handle("GET /v1/ops/requests", chain(reqH.ListAdmin, requireClient, requireAuth, requireAdmin))
+	mux.Handle("POST /v1/ops/requests/{id}/approve", chain(reqH.Approve, requireClient, requireAuth, requireAdmin))
+	mux.Handle("POST /v1/ops/requests/{id}/reject", chain(reqH.Reject, requireClient, requireAuth, requireAdmin))
 	mux.Handle("GET /v1/ops/apps", chain(opsH.ListApps, requireAuth, requireAdmin))
 	mux.Handle("POST /v1/ops/apps", chain(opsH.CreateApp, requireAuth, requireAdmin))
 	mux.Handle("PATCH /v1/ops/apps/{id}", chain(opsH.UpdateApp, requireAuth, requireAdmin))

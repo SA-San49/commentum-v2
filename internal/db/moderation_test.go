@@ -117,3 +117,27 @@ func TestIntegerRoleAndBoolFlagsJSON(t *testing.T) {
 		t.Fatalf("unexpected decoded flags: %+v", decoded)
 	}
 }
+
+func TestCanReviewAccessRequestHierarchy(t *testing.T) {
+	if !CanReviewAccessRequest("admin", "client_app", "") {
+		t.Fatal("admin should review client_app requests")
+	}
+	if CanReviewAccessRequest("moderator", "client_app", "") {
+		t.Fatal("moderator must not review client_app requests")
+	}
+	if !CanReviewAccessRequest("admin", "role_access", "moderator") {
+		t.Fatal("admin should review moderator requests")
+	}
+	if CanReviewAccessRequest("admin", "role_access", "admin") {
+		t.Fatal("admin must not approve admin requests")
+	}
+	if !CanReviewAccessRequest("super_admin", "role_access", "admin") {
+		t.Fatal("super_admin should review admin requests")
+	}
+	if CanReviewAccessRequest("super_admin", "role_access", "super_admin") {
+		t.Fatal("super_admin must not approve super_admin requests")
+	}
+	if !CanReviewAccessRequest("owner", "role_access", "super_admin") {
+		t.Fatal("owner should review super_admin requests")
+	}
+}

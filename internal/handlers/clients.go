@@ -10,6 +10,7 @@ import (
 	"commentum/internal/db"
 	"commentum/internal/middleware"
 	"commentum/internal/providers"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -229,6 +230,51 @@ func (h *ClientsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"client":  updated,
+	})
+}
+
+func (h *ClientsHandler) RotateAPIToken(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.UserFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	clientID, err := parsePositiveID(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid client id")
+		return
+	}
+	existing, err := db.GetClientByID(r.Context(), h.pool, clientID)
+	if err != nil {
+		if errors.Is(err, db.ErrClientNotFound) {
+			writeError(w, http.StatusNotFound, "client not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to fetch client")
+		return
+	}
+	if !canManageClient(user, existing) {
+		writeError(w, http.StatusForbidden, "you do not own this app")
+		return
+	}
+
+	newToken, err := auth.GeneratePrefixedToken("cmt_", 24)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate api_token")
+		return
+	}
+	updated, err := db.RotateClientAPIToken(r.Context(), h.pool, clientID, newToken)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to rotate api_token")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":   true,
+		"app":       updated,
+		"api_token": newToken,
+		"note":      "Use this token in the X-Api-Token header. Keep it private.",
 	})
 }
 

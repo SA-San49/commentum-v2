@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"commentum/internal/db"
 	"commentum/internal/discord"
+	"commentum/internal/notify"
 	"commentum/internal/providers"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,16 +22,18 @@ type DiscordHandler struct {
 	pool     *pgxpool.Pool
 	settings *db.SettingsStore
 	service  *discord.Service
+	notifier *notify.Service
 }
 
-func NewDiscordHandler(pool *pgxpool.Pool, settings *db.SettingsStore, service *discord.Service) *DiscordHandler {
-	return &DiscordHandler{pool: pool, settings: settings, service: service}
+func NewDiscordHandler(pool *pgxpool.Pool, settings *db.SettingsStore, service *discord.Service, notifier *notify.Service) *DiscordHandler {
+	return &DiscordHandler{pool: pool, settings: settings, service: service, notifier: notifier}
 }
 
 type discordInteraction struct {
-	Type    int    `json:"type"`
-	GuildID string `json:"guild_id"`
-	Member  *struct {
+	Type      int    `json:"type"`
+	GuildID   string `json:"guild_id"`
+	ChannelID string `json:"channel_id"`
+	Member    *struct {
 		User struct {
 			ID       string `json:"id"`
 			Username string `json:"username"`
@@ -42,8 +46,9 @@ type discordInteraction struct {
 		Avatar   string `json:"avatar"`
 	} `json:"user"`
 	Data *struct {
-		Name    string `json:"name"`
-		Options []struct {
+		Name     string `json:"name"`
+		CustomID string `json:"custom_id"`
+		Options  []struct {
 			Name  string `json:"name"`
 			Type  int    `json:"type"`
 			Value any    `json:"value"`
@@ -75,7 +80,7 @@ func (h *DiscordHandler) Interactions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]int{"type": 1})
 		return
 	}
-	if ix.Type != 2 || ix.Data == nil {
+	if ix.Data == nil || (ix.Type != 2 && ix.Type != 3) {
 		writeDiscordText(w, "Unsupported interaction type.", true)
 		return
 	}
@@ -86,18 +91,21 @@ func (h *DiscordHandler) Interactions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx := r.Context()
+	if ix.Type == 3 {
+		h.handleButtonInteraction(ctx, w, ix.Data.CustomID, discordID)
+		return
+	}
 	opts := make(map[string]any, len(ix.Data.Options))
 	for _, o := range ix.Data.Options {
 		opts[o.Name] = o.Value
 	}
-
-	ctx := r.Context()
 	cmd := ix.Data.Name
 
 	if cmd == "help" {
 		writeDiscordEmbed(w, discord.Embed{
 			Title:       "Commentum Bot Commands",
-			Description: "User: `/link`, `/user`, `/comment`, `/stats`, `/mypoints`, `/leaderboard`\nMod+: `/queue`, `/resolve`, `/warn`, `/unwarn`, `/mute`, `/unmute`, `/pin`, `/unpin`, `/lock`, `/unlock`, `/delete`\nAdmin+: `/ban`, `/unban`, `/points_give`, `/points_deduct`\nSuperAdmin+: `/promote`, `/config`",
+			Description: "User: `/link`, `/user`, `/comment`, `/stats`, `/mypoints`, `/leaderboard`\nMod+: `/queue`, `/resolve`, `/warn`, `/unwarn`, `/mute`, `/unmute`, `/pin`, `/unpin`, `/lock`, `/unlock`, `/delete`\nAdmin+: `/ban`, `/unban`, `/points_give`, `/points_deduct`, `/promote`, `/requests`, `/approve_request`, `/reject_request`\nSuperAdmin+: `/config`",
 			Color:       0x5865F2,
 		}, true)
 		return
@@ -374,6 +382,47 @@ func (h *DiscordHandler) handleStaffSlashCommand(ctx context.Context, w http.Res
 		}
 		writeDiscordText(w, fmt.Sprintf("Updated **%s** role to `%s`.", u.Username, u.Role), false)
 
+	case "requests":
+		if db.RoleRank(actor.Role) < db.RoleRank("admin") {
+			writeDiscordText(w, "Admin+ role required.", true)
+			return
+		}
+		items, total, err := db.ListAccessRequestsAdmin(ctx, h.pool, "pending", "", 1, 10)
+		if err != nil {
+			writeDiscordText(w, "Failed to load access requests.", true)
+			return
+		}
+		var sb strings.Builder
+		for _, it := range items {
+			target := ptrOrDash(it.AppName)
+			if it.RequestType == "role_access" {
+				target = "role:" + ptrOrDash(it.RequestedRole)
+			}
+			sb.WriteString(fmt.Sprintf("**#%d** `%s` by **%s** (#%d) — %s\n", it.ID, it.RequestType, it.Username, it.UserID, target))
+		}
+		if sb.Len() == 0 {
+			sb.WriteString("No pending access requests.")
+		}
+		writeDiscordEmbed(w, discord.Embed{Title: fmt.Sprintf("Pending Access Requests (%d)", total), Description: sb.String(), Color: 0x5865F2}, true)
+
+	case "approve_request", "reject_request":
+		if db.RoleRank(actor.Role) < db.RoleRank("admin") {
+			writeDiscordText(w, "Admin+ role required.", true)
+			return
+		}
+		approve := cmd == "approve_request"
+		reqID := optInt64(opts, "request_id")
+		updated, client, _, err := ReviewAndNotifyAccessRequest(ctx, h.pool, h.service, h.notifier, reqID, actor, approve, optString(opts, "notes"), true)
+		if err != nil {
+			writeDiscordText(w, "Review failed: "+err.Error(), true)
+			return
+		}
+		if approve && client != nil {
+			writeDiscordText(w, fmt.Sprintf("Approved app request **#%d** (`%s`, `%d` RPM). Token DM'd to requester if Discord-linked.", updated.ID, client.Name, client.RateLimitRPM), false)
+		} else {
+			writeDiscordText(w, fmt.Sprintf("Request **#%d** marked `%s` by %s.", updated.ID, updated.Status, actor.Username), false)
+		}
+
 	case "config":
 		if db.RoleRank(actor.Role) < db.RoleRank("super_admin") {
 			writeDiscordText(w, "Super Admin+ role required.", true)
@@ -386,7 +435,9 @@ func (h *DiscordHandler) handleStaffSlashCommand(ctx context.Context, w http.Res
 		act := optStringPtr(opts, "activity_channel_id")
 		upd := optStringPtr(opts, "updates_channel_id")
 		mod := optStringPtr(opts, "moderation_channel_id")
-		cfg, err := db.UpsertDiscordServerConfig(ctx, h.pool, guildID, "", act, upd, mod, nil, nil)
+		cli := optStringPtr(opts, "clients_channel_id")
+		rol := optStringPtr(opts, "role_requests_channel_id")
+		cfg, err := db.UpsertDiscordServerConfig(ctx, h.pool, guildID, "", act, upd, mod, cli, rol, nil, nil)
 		if err != nil {
 			writeDiscordText(w, "Failed to save config.", true)
 			return
@@ -396,6 +447,46 @@ func (h *DiscordHandler) handleStaffSlashCommand(ctx context.Context, w http.Res
 	default:
 		writeDiscordText(w, "Unknown command.", true)
 	}
+}
+
+func (h *DiscordHandler) handleButtonInteraction(ctx context.Context, w http.ResponseWriter, customID, discordID string) {
+	approve := strings.HasPrefix(customID, "req_approve:")
+	reject := strings.HasPrefix(customID, "req_reject:")
+	if !approve && !reject {
+		writeDiscordText(w, "Unknown button action.", true)
+		return
+	}
+
+	rawID := strings.TrimPrefix(strings.TrimPrefix(customID, "req_approve:"), "req_reject:")
+	reqID, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
+	if err != nil || reqID <= 0 {
+		writeDiscordText(w, "Invalid request ID.", true)
+		return
+	}
+
+	actor, err := db.FindUserByDiscordID(ctx, h.pool, discordID)
+	if err != nil {
+		writeDiscordText(w, "Link your Commentum account first with `/link`.", true)
+		return
+	}
+	if db.RoleRank(actor.Role) < db.RoleRank("admin") {
+		writeDiscordText(w, "Admin+ role required to review requests.", true)
+		return
+	}
+
+	_, _, reviewedEmbed, err := ReviewAndNotifyAccessRequest(ctx, h.pool, h.service, h.notifier, reqID, actor, approve, "", false)
+	if err != nil {
+		writeDiscordText(w, "Could not review request: "+err.Error(), true)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"type": 7,
+		"data": map[string]any{
+			"embeds":     []discord.Embed{reviewedEmbed},
+			"components": []any{},
+		},
+	})
 }
 
 func (h *DiscordHandler) SyncCommands(w http.ResponseWriter, r *http.Request) {

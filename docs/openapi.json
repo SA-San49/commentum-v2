@@ -27,6 +27,8 @@
     { "name": "Points" },
     { "name": "Notifications" },
     { "name": "Announcements" },
+    { "name": "Requests" },
+    { "name": "Developer" },
     { "name": "Ops" }
   ],
   "components": {
@@ -1335,6 +1337,159 @@
         "security": [{ "BearerAuth": [] }],
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
         "responses": { "200": { "description": "New one-time api_token returned" } }
+      }
+    },
+    "/v1/requests/app": {
+      "post": {
+        "tags": ["Requests"],
+        "summary": "Request an X-Api-Token for your app or site (notifies Discord staff channel)",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name", "reason"],
+                "properties": {
+                  "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+                  "slug": { "type": "string" },
+                  "description": { "type": "string" },
+                  "website_url": { "type": "string" },
+                  "platform": { "type": "string", "enum": ["android", "ios", "desktop", "web", "bot", "server", "other"] },
+                  "expected_rpm": { "type": "integer", "default": 10000, "minimum": 1, "maximum": 1000000 },
+                  "reason": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                  "contact": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "App access request submitted" },
+          "409": { "description": "Pending request already exists or slug taken" }
+        }
+      }
+    },
+    "/v1/requests/role": {
+      "post": {
+        "tags": ["Requests"],
+        "summary": "Request moderator, admin, or super_admin access (notifies Discord staff channel)",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["requested_role", "reason"],
+                "properties": {
+                  "requested_role": { "type": "string", "enum": ["moderator", "admin", "super_admin"] },
+                  "reason": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                  "experience": { "type": "string" },
+                  "contact": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Role request submitted" },
+          "400": { "description": "Invalid role or already at/above requested role" },
+          "409": { "description": "Pending role request already exists" }
+        }
+      }
+    },
+    "/v1/requests/me": {
+      "get": {
+        "tags": ["Requests"],
+        "summary": "View your submitted app and role access requests",
+        "security": [{ "BearerAuth": [] }],
+        "responses": { "200": { "description": "Your access requests" } }
+      }
+    },
+    "/v1/developer/apps": {
+      "get": {
+        "tags": ["Developer"],
+        "summary": "List apps owned by the authenticated developer",
+        "security": [{ "BearerAuth": [] }],
+        "responses": { "200": { "description": "Owned apps" } }
+      }
+    },
+    "/v1/developer/apps/{id}": {
+      "patch": {
+        "tags": ["Developer"],
+        "summary": "Update your own app metadata or allowed origins",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "description": { "type": "string" },
+                  "website_url": { "type": "string" },
+                  "icon_url": { "type": "string" },
+                  "platform": { "type": "string", "enum": ["android", "ios", "desktop", "web", "bot", "server", "other"] },
+                  "allowed_origins": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Updated app" } }
+      }
+    },
+    "/v1/developer/apps/{id}/rotate-token": {
+      "post": {
+        "tags": ["Developer"],
+        "summary": "Rotate X-Api-Token for your own approved app",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "responses": { "200": { "description": "New api_token returned" } }
+      }
+    },
+    "/v1/ops/requests": {
+      "get": {
+        "tags": ["Ops"],
+        "summary": "List app & role access requests (admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["pending", "approved", "rejected"] } },
+          { "name": "type", "in": "query", "schema": { "type": "string", "enum": ["client_app", "role_access"] } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 25 } }
+        ],
+        "responses": { "200": { "description": "Access requests list" } }
+      }
+    },
+    "/v1/ops/requests/{id}/approve": {
+      "post": {
+        "tags": ["Ops"],
+        "summary": "Approve an app or role access request (role hierarchy enforced)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": false,
+          "content": { "application/json": { "schema": { "type": "object", "properties": { "notes": { "type": "string" } } } } }
+        },
+        "responses": { "200": { "description": "Request approved and provisioned" } }
+      }
+    },
+    "/v1/ops/requests/{id}/reject": {
+      "post": {
+        "tags": ["Ops"],
+        "summary": "Reject an app or role access request (role hierarchy enforced)",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
+        "requestBody": {
+          "required": false,
+          "content": { "application/json": { "schema": { "type": "object", "properties": { "notes": { "type": "string" } } } } }
+        },
+        "responses": { "200": { "description": "Request rejected" } }
       }
     }
   }
