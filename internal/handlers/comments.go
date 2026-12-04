@@ -13,6 +13,7 @@ import (
 	"commentum/internal/dantotsu"
 	"commentum/internal/db"
 	"commentum/internal/discord"
+	"commentum/internal/mediamap"
 	"commentum/internal/middleware"
 	"commentum/internal/notify"
 	"commentum/internal/translate"
@@ -27,10 +28,11 @@ type CommentsHandler struct {
 	notifier   *notify.Service
 	discordSvc *discord.Service
 	dan        *dantotsu.Service
+	mapper     *mediamap.Service
 }
 
-func NewCommentsHandler(pool *pgxpool.Pool, settings *db.SettingsStore, translator *translate.Translator, notifier *notify.Service, discordSvc *discord.Service, dan *dantotsu.Service) *CommentsHandler {
-	return &CommentsHandler{pool: pool, settings: settings, translator: translator, notifier: notifier, discordSvc: discordSvc, dan: dan}
+func NewCommentsHandler(pool *pgxpool.Pool, settings *db.SettingsStore, translator *translate.Translator, notifier *notify.Service, discordSvc *discord.Service, dan *dantotsu.Service, mapper *mediamap.Service) *CommentsHandler {
+	return &CommentsHandler{pool: pool, settings: settings, translator: translator, notifier: notifier, discordSvc: discordSvc, dan: dan, mapper: mapper}
 }
 
 type createCommentRequest struct {
@@ -104,6 +106,12 @@ func (h *CommentsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	labels := normalizeLabels(req.Labels)
+
+	if h.mapper != nil {
+		mapCtx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		_, _, _ = h.mapper.ResolveAndSync(mapCtx, provider, req.MediaID, strings.TrimSpace(req.Scope), false)
+		cancel()
+	}
 
 	comment, err := db.CreateComment(r.Context(), h.pool, db.CreateCommentParams{
 		User:       user,

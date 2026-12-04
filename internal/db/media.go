@@ -169,3 +169,92 @@ func GetMediaExternalIDs(ctx context.Context, pool *pgxpool.Pool, mediaID int64)
 	}
 	return map[string]string{}, nil
 }
+
+// UpsertCrossMappedBundle links a discovered map of provider->externalID onto one canonical media row,
+// merging separate provider threads safely into the canonical row when needed.
+func UpsertCrossMappedBundle(ctx context.Context, pool *pgxpool.Pool, providersMap map[string]string, scope string) (int64, map[string]string, error) {
+	if len(providersMap) == 0 {
+		return 0, nil, errors.New("empty provider bundle")
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	order := []string{"anilist", "mal", "simkl", "other"}
+	var canonicalID int64
+	distinctIDs := make(map[int64]struct{})
+
+	for _, prov := range order {
+		extID := strings.TrimSpace(providersMap[prov])
+		if extID == "" {
+			continue
+		}
+		var mid int64
+		err := tx.QueryRow(
+			ctx,
+			`SELECT media_id FROM media_providers WHERE provider = $1 AND external_id = $2 AND scope = $3`,
+			prov, extID, scope,
+		).Scan(&mid)
+		if err == nil && mid > 0 {
+			distinctIDs[mid] = struct{}{}
+			if canonicalID == 0 || prov == "anilist" {
+				canonicalID = mid
+			}
+		}
+	}
+
+	if canonicalID == 0 {
+		if err := tx.QueryRow(ctx, `INSERT INTO media DEFAULT VALUES RETURNING id`).Scan(&canonicalID); err != nil {
+			return 0, nil, err
+		}
+	} else if len(distinctIDs) > 1 {
+		for mid := range distinctIDs {
+			if mid == canonicalID {
+				continue
+			}
+			if _, err := tx.Exec(ctx, `UPDATE comments SET media_id = $1 WHERE media_id = $2`, canonicalID, mid); err != nil {
+				return 0, nil, err
+			}
+			if _, err := tx.Exec(
+				ctx,
+				`DELETE FROM media_providers mp
+				 WHERE mp.media_id = $2
+				   AND EXISTS (
+					SELECT 1 FROM media_providers c
+					WHERE c.media_id = $1 AND c.provider = mp.provider AND c.external_id = mp.external_id AND c.scope = mp.scope
+				   )`,
+				canonicalID, mid,
+			); err != nil {
+				return 0, nil, err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE media_providers SET media_id = $1 WHERE media_id = $2`, canonicalID, mid); err != nil {
+				return 0, nil, err
+			}
+			_, _ = tx.Exec(ctx, `DELETE FROM media WHERE id = $1`, mid)
+		}
+	}
+
+	for _, prov := range order {
+		extID := strings.TrimSpace(providersMap[prov])
+		if extID == "" {
+			continue
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO media_providers (media_id, provider, external_id, scope)
+			 VALUES ($1, $2, $3, $4)
+			 ON CONFLICT (provider, external_id, scope) DO UPDATE SET media_id = EXCLUDED.media_id`,
+			canonicalID, prov, extID, scope,
+		); err != nil {
+			return 0, nil, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, nil, err
+	}
+	ids, _ := GetMediaExternalIDs(ctx, pool, canonicalID)
+	return canonicalID, ids, nil
+}

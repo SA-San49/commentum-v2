@@ -16,6 +16,7 @@ import (
 	"commentum/internal/db"
 	"commentum/internal/discord"
 	"commentum/internal/handlers"
+	"commentum/internal/mediamap"
 	"commentum/internal/middleware"
 	"commentum/internal/notify"
 	"commentum/internal/providers"
@@ -43,6 +44,18 @@ func main() {
 	}
 	log.Printf("api client ready (name=%s)", defaultClient.Name)
 
+	ownerCfg := db.OwnerIdentityConfig{
+		AniListIDs: cfg.OwnerAniListIDs,
+		MALIDs:     cfg.OwnerMALIDs,
+		SIMKLIDs:   cfg.OwnerSIMKLIDs,
+		DiscordIDs: cfg.OwnerDiscordIDs,
+	}
+	if promoted, oerr := db.EnsureOwnerRolesFromEnv(ctx, pool, ownerCfg); oerr != nil {
+		log.Printf("[owner-env] warning: failed to sync owner roles: %v", oerr)
+	} else if promoted > 0 {
+		log.Printf("[owner-env] promoted %d user(s) to owner from env", promoted)
+	}
+
 	verifier := providers.NewVerifier(cfg.SimklClientID)
 	oauthSvc := providers.NewOAuthService(providers.OAuthConfig{
 		StateSecret:         cfg.JWTSecret,
@@ -62,6 +75,8 @@ func main() {
 	notifier := notify.NewService(pool, cfg)
 	discordSvc := discord.NewService(pool, cfg)
 	danSvc := dantotsu.NewService(pool, cfg)
+	mediaMapper := mediamap.NewService(pool, cfg.MediaAutoMapEnabled)
+	mediaMapper.WarmAsync()
 
 	requireClient := middleware.RequireClient(pool, rateLimiter, defaultClient.APIToken)
 	requireAuth := middleware.RequireAuth(pool, cfg.JWTSecret)
@@ -82,8 +97,8 @@ func main() {
 
 	healthH := handlers.NewHealthHandler(pool)
 	authH := handlers.NewAuthHandler(pool, verifier, oauthSvc, discordSvc, cfg, danSvc)
-	mediaH := handlers.NewMediaHandler(pool, settings, danSvc)
-	commentsH := handlers.NewCommentsHandler(pool, settings, translator, notifier, discordSvc, danSvc)
+	mediaH := handlers.NewMediaHandler(pool, settings, danSvc, mediaMapper)
+	commentsH := handlers.NewCommentsHandler(pool, settings, translator, notifier, discordSvc, danSvc, mediaMapper)
 	reportsH := handlers.NewReportsHandler(pool, settings, notifier, discordSvc, danSvc)
 	modH := handlers.NewModerationHandler(pool, settings, notifier, discordSvc)
 	usersH := handlers.NewUsersHandler(pool, settings, notifier, discordSvc)
@@ -142,7 +157,8 @@ func main() {
 	mux.Handle("POST /v1/auth/link/discord", chain(authH.LinkDiscord, requireClient, requireAuth))
 	mux.Handle("DELETE /v1/auth/link/discord", chain(authH.UnlinkDiscord, requireClient, requireAuth))
 
-	// Media Threads, Comments, Edit History, Translation & Votes
+	// Media Threads, Cross-Tracker Resolve, Comments, Edit History, Translation & Votes
+	mux.Handle("GET /v1/media/{tracker}/{media_id}/resolve", chain(mediaH.Resolve, requireClient))
 	mux.Handle("GET /v1/media/{tracker}/{media_id}/comments", chain(mediaH.GetComments, requireClient, optionalAuth))
 	mux.Handle("POST /v1/comments", chain(commentsH.Create, requireClient, requireAuth))
 	mux.Handle("PATCH /v1/comments/{id}", chain(commentsH.Edit, requireClient, requireAuth))

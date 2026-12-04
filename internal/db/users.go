@@ -4,12 +4,109 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"commentum/internal/providers"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+type OwnerIdentityConfig struct {
+	AniListIDs []string
+	MALIDs     []string
+	SIMKLIDs   []string
+	DiscordIDs []string
+}
+
+var (
+	ownerCfgMu sync.RWMutex
+	ownerCfg   OwnerIdentityConfig
+)
+
+// SetOwnerIdentityConfig registers owner provider/Discord IDs loaded from env.
+func SetOwnerIdentityConfig(cfg OwnerIdentityConfig) {
+	ownerCfgMu.Lock()
+	ownerCfg = cfg
+	ownerCfgMu.Unlock()
+}
+
+func getOwnerIdentityConfig() OwnerIdentityConfig {
+	ownerCfgMu.RLock()
+	cfg := ownerCfg
+	ownerCfgMu.RUnlock()
+	return cfg
+}
+
+// MatchesOwnerIdentity reports whether any linked tracker or Discord ID on the profile matches env owner IDs.
+func MatchesOwnerIdentity(u *UserProfile, cfg OwnerIdentityConfig) bool {
+	if u == nil {
+		return false
+	}
+	if al, ok := u.LinkedAccounts["anilist"]; ok && slices.Contains(cfg.AniListIDs, strings.TrimSpace(al.ProviderUserID)) {
+		return true
+	}
+	if mal, ok := u.LinkedAccounts["mal"]; ok && slices.Contains(cfg.MALIDs, strings.TrimSpace(mal.ProviderUserID)) {
+		return true
+	}
+	if simkl, ok := u.LinkedAccounts["simkl"]; ok && slices.Contains(cfg.SIMKLIDs, strings.TrimSpace(simkl.ProviderUserID)) {
+		return true
+	}
+	if u.Discord != nil && slices.Contains(cfg.DiscordIDs, strings.TrimSpace(u.Discord.DiscordUserID)) {
+		return true
+	}
+	return false
+}
+
+// EnsureOwnerRolesFromEnv promotes existing users matching configured env IDs to role='owner'.
+func EnsureOwnerRolesFromEnv(ctx context.Context, pool *pgxpool.Pool, cfg OwnerIdentityConfig) (int64, error) {
+	SetOwnerIdentityConfig(cfg)
+	var updated int64
+
+	updateProvider := func(provider string, ids []string) error {
+		if len(ids) == 0 {
+			return nil
+		}
+		tag, err := pool.Exec(
+			ctx,
+			`UPDATE users SET role = 'owner', updated_at = NOW()
+			 WHERE role <> 'owner'
+			   AND id IN (SELECT user_id FROM user_providers WHERE provider = $1 AND provider_user_id = ANY($2))`,
+			provider, ids,
+		)
+		if err != nil {
+			return err
+		}
+		updated += tag.RowsAffected()
+		return nil
+	}
+
+	if err := updateProvider("anilist", cfg.AniListIDs); err != nil {
+		return updated, err
+	}
+	if err := updateProvider("mal", cfg.MALIDs); err != nil {
+		return updated, err
+	}
+	if err := updateProvider("simkl", cfg.SIMKLIDs); err != nil {
+		return updated, err
+	}
+	if len(cfg.DiscordIDs) > 0 {
+		tag, err := pool.Exec(
+			ctx,
+			`UPDATE users SET role = 'owner', updated_at = NOW()
+			 WHERE role <> 'owner'
+			   AND id IN (SELECT user_id FROM discord_links WHERE discord_user_id = ANY($1))`,
+			cfg.DiscordIDs,
+		)
+		if err != nil {
+			return updated, err
+		}
+		updated += tag.RowsAffected()
+	}
+	return updated, nil
+}
 
 var (
 	ErrUserNotFound        = errors.New("user not found")
@@ -277,6 +374,12 @@ func GetUserProfile(ctx context.Context, pool *pgxpool.Pool, userID int64) (*Use
 		userID,
 	).Scan(&dl.DiscordUserID, &dl.Username, &dl.AvatarURL, &dl.LinkedAt); derr == nil {
 		u.Discord = &dl
+	}
+
+	if u.Role != "owner" && MatchesOwnerIdentity(&u, getOwnerIdentityConfig()) {
+		_, _ = pool.Exec(ctx, `UPDATE users SET role = 'owner', updated_at = NOW() WHERE id = $1 AND role <> 'owner'`, userID)
+		u.Role = "owner"
+		u.RoleFlags = ResolveRoleFlags("owner")
 	}
 
 	return &u, nil

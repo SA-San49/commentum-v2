@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -253,6 +254,7 @@ type legacyCommentRow struct {
 func main() {
 	srcURL := flag.String("src", "postgres://postgres@127.0.0.1:5433/commentum_v2_backup?sslmode=disable", "Source v2 database URL")
 	dstURL := flag.String("dst", "postgres://postgres@127.0.0.1:5433/commentum_v3?sslmode=disable", "Destination v3 database URL")
+	apiToken := flag.String("api-token", os.Getenv("API_TOKEN"), "Default client API token to assign to client #1")
 	reset := flag.Bool("reset", true, "Truncate destination v3 tables before migrating")
 	testSafe := flag.Bool("test-safe", true, "Keep outbound Dantotsu/Discord/push disabled in destination DB")
 	flag.Parse()
@@ -300,7 +302,7 @@ func main() {
 	}
 	log.Printf("    unified users ready: %d provider keys mapped (owner user_id=%d)", len(keyToUserID), ownerUserID)
 
-	clientMap, err := ensureLegacyClients(ctx, dst, ownerUserID)
+	clientMap, err := ensureLegacyClients(ctx, src, dst, ownerUserID, *apiToken)
 	if err != nil {
 		log.Fatalf("ensure legacy clients: %v", err)
 	}
@@ -346,6 +348,10 @@ func main() {
 	log.Println("[9/9] Migrating Discord configs & runtime system_settings...")
 	if err := migrateDiscordAndSettings(ctx, src, dst, keyToUserID, *testSafe); err != nil {
 		log.Fatalf("migrate discord & settings: %v", err)
+	}
+
+	if err := applyEnvOwnerRoles(ctx, dst); err != nil {
+		log.Printf("warning: failed to apply env owner roles: %v", err)
 	}
 
 	log.Println("Migration complete!")
@@ -651,30 +657,52 @@ func migrateUsers(ctx context.Context, src, dst *pgxpool.Pool) (map[string]int64
 	return keyToUserID, ownerUserID, unlockedByUser, nil
 }
 
-func ensureLegacyClients(ctx context.Context, dst *pgxpool.Pool, ownerID int64) (map[string]int64, error) {
-	clients := []struct {
-		id                                  int64
-		name, slug, desc, website, platform string
-	}{
-		{1, "Commentum v2 Migrated", "legacy-v2", "Migrated historical comments from Commentum v2", "https://commentum.app", "other"},
-		{2, "Dantotsu Sync", "dantotsu-sync", "System client for 2-way Dantotsu comment sync", "https://dantotsu.app", "server"},
-		{3, "Commentum Developer Portal", "dev-portal", "First-party client for developer site login and app management", "https://commentum.app", "web"},
-		{4, "AnymeX", "anymex", "AnymeX client app", "https://anymex.vercel.app", "android"},
-		{5, "ShonenX", "shonenx", "ShonenX client app", "https://shonenx.vercel.app", "android"},
-		{6, "AnimeStream", "animestream", "AnimeStream client app", "https://animestream.app", "android"},
+func ensureLegacyClients(ctx context.Context, src, dst *pgxpool.Pool, ownerID int64, apiToken string) (map[string]int64, error) {
+	defaultTok := strings.TrimSpace(apiToken)
+	var tokArg any
+	if defaultTok != "" {
+		tokArg = defaultTok
 	}
-	for _, c := range clients {
-		_, err := dst.Exec(ctx, `
-			INSERT INTO clients (id, owner_user_id, name, slug, description, website_url, platform, secret_hash, secret_prefix, status)
-			OVERRIDING SYSTEM VALUE
-			VALUES ($1, $2, $3, $4, $5, $6, $7, 'migrated-placeholder', 'mig_cli', 'active')
-			ON CONFLICT (slug) DO NOTHING`,
-			c.id, ownerID, c.name, c.slug, c.desc, c.website, c.platform,
-		)
-		if err != nil {
-			return nil, err
+
+	_, err := dst.Exec(ctx, `
+		INSERT INTO clients (id, owner_user_id, name, slug, description, website_url, platform, secret_hash, secret_prefix, api_token, status)
+		OVERRIDING SYSTEM VALUE
+		VALUES (1, $1, 'Commentum', 'default', 'Primary Commentum API client', 'https://commentum.duckdns.org', 'other', 'default-system-client', 'cmt_def', $2, 'active')
+		ON CONFLICT (slug) DO UPDATE SET api_token = COALESCE($2, clients.api_token)`,
+		ownerID, tokArg,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := dst.Exec(ctx, `SELECT setval(pg_get_serial_sequence('clients', 'id'), COALESCE((SELECT MAX(id) FROM clients), 1))`); err != nil {
+		return nil, err
+	}
+
+	// Only create app rows for distinct app_ids referenced in v2 announcements (e.g. anymex), no extra dummy clients.
+	aRows, err := src.Query(ctx, `SELECT DISTINCT LOWER(TRIM(app_id)) FROM announcements WHERE app_id IS NOT NULL AND TRIM(app_id) <> ''`)
+	if err == nil {
+		defer aRows.Close()
+		for aRows.Next() {
+			var slug string
+			if aRows.Scan(&slug) != nil || slug == "" || slug == "default" {
+				continue
+			}
+			displayName := strings.ToUpper(slug[:1]) + slug[1:]
+			if slug == "anymex" {
+				displayName = "AnymeX"
+			}
+			_, err := dst.Exec(ctx, `
+				INSERT INTO clients (owner_user_id, name, slug, description, platform, secret_hash, secret_prefix, status)
+				VALUES ($1, $2, $3, 'Migrated app from Commentum v2', 'android', 'migrated-client', 'cmt_mig', 'active')
+				ON CONFLICT (slug) DO NOTHING`,
+				ownerID, displayName, slug,
+			)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
+
 	if _, err := dst.Exec(ctx, `SELECT setval(pg_get_serial_sequence('clients', 'id'), COALESCE((SELECT MAX(id) FROM clients), 1))`); err != nil {
 		return nil, err
 	}
@@ -693,6 +721,37 @@ func ensureLegacyClients(ctx context.Context, dst *pgxpool.Pool, ownerID int64) 
 		out[slug] = id
 	}
 	return out, rows.Err()
+}
+
+func applyEnvOwnerRoles(ctx context.Context, dst *pgxpool.Pool) error {
+	split := func(vals ...string) []string {
+		var out []string
+		for _, v := range vals {
+			for _, part := range strings.Split(v, ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					out = append(out, p)
+				}
+			}
+		}
+		return out
+	}
+	for prov, ids := range map[string][]string{
+		"anilist": split(os.Getenv("OWNER_ANILIST_IDS"), os.Getenv("OWNER_ANILIST_ID"), os.Getenv("OWNER_AL_ID")),
+		"mal":     split(os.Getenv("OWNER_MAL_IDS"), os.Getenv("OWNER_MAL_ID")),
+		"simkl":   split(os.Getenv("OWNER_SIMKL_IDS"), os.Getenv("OWNER_SIMKL_ID")),
+	} {
+		if len(ids) > 0 {
+			if _, err := dst.Exec(ctx, `UPDATE users SET role = 'owner' WHERE id IN (SELECT user_id FROM user_providers WHERE provider = $1 AND provider_user_id = ANY($2))`, prov, ids); err != nil {
+				return err
+			}
+		}
+	}
+	if dids := split(os.Getenv("OWNER_DISCORD_IDS"), os.Getenv("OWNER_DISCORD_ID")); len(dids) > 0 {
+		if _, err := dst.Exec(ctx, `UPDATE users SET role = 'owner' WHERE id IN (SELECT user_id FROM discord_links WHERE discord_user_id = ANY($1))`, dids); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func migrateCustomizations(ctx context.Context, src, dst *pgxpool.Pool, unlocked map[int64][]string) error {
@@ -1052,10 +1111,8 @@ func migrateComments(ctx context.Context, src, dst *pgxpool.Pool, keyToUserID ma
 				}
 			}
 
-			clientID := clientMap["legacy-v2"]
-			if danSet[c.id] == "dantotsu" {
-				clientID = clientMap["dantotsu-sync"]
-			}
+			clientID := appIDToClientID("", clientMap)
+			_ = danSet
 			delAt := c.deletedAt
 			if c.deleted && delAt == nil {
 				t := c.updatedAt
@@ -1429,16 +1486,14 @@ func migratePoints(ctx context.Context, src, dst *pgxpool.Pool, keyToUserID map[
 }
 
 func appIDToClientID(appID string, clientMap map[string]int64) int64 {
-	switch strings.ToLower(strings.TrimSpace(appID)) {
-	case "anymex":
-		return clientMap["anymex"]
-	case "shonenx":
-		return clientMap["shonenx"]
-	case "animestream":
-		return clientMap["animestream"]
-	default:
-		return clientMap["legacy-v2"]
+	slug := strings.ToLower(strings.TrimSpace(appID))
+	if id, ok := clientMap[slug]; ok {
+		return id
 	}
+	if id, ok := clientMap["default"]; ok {
+		return id
+	}
+	return 1
 }
 
 func migrateComms(ctx context.Context, src, dst *pgxpool.Pool, keyToUserID map[string]int64, _ map[string]int64, migratedComments map[int64]int64, clientMap map[string]int64) error {
@@ -1576,7 +1631,7 @@ func migrateComms(ctx context.Context, src, dst *pgxpool.Pool, keyToUserID map[s
 					INSERT INTO fcm_tokens (user_id, client_id, fcm_token, platform, device_info, app_version, is_active, last_used_at, created_at)
 					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 					ON CONFLICT (user_id, fcm_token) DO NOTHING`,
-					uid, clientMap["legacy-v2"], tok, platform, devJSON, appVer, active, lastUsed, created,
+					uid, appIDToClientID("", clientMap), tok, platform, devJSON, appVer, active, lastUsed, created,
 				)
 				if b.Len() >= 500 {
 					_ = dst.SendBatch(ctx, &b).Close()
@@ -1631,7 +1686,7 @@ func migrateComms(ctx context.Context, src, dst *pgxpool.Pool, keyToUserID map[s
 				b.Queue(`
 					INSERT INTO notifications (user_id, client_id, type, title, body, actor_id, comment_id, metadata, is_read, read_at, created_at)
 					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-					uid, clientMap["legacy-v2"], ntype, title, body, actorPtr, comIDPtr, meta, isRead, readAt, created,
+					uid, appIDToClientID("", clientMap), ntype, title, body, actorPtr, comIDPtr, meta, isRead, readAt, created,
 				)
 				if b.Len() >= 500 {
 					_ = dst.SendBatch(ctx, &b).Close()
@@ -1680,7 +1735,13 @@ func migrateDiscordAndSettings(ctx context.Context, src, dst *pgxpool.Pool, keyT
 				}
 				_, _ = dst.Exec(ctx, `
 					INSERT INTO discord_server_configs (guild_id, guild_name, user_activity_channel_id, updates_channel_id, moderation_channel_id, enabled)
-					VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (guild_id) DO NOTHING`,
+					VALUES ($1,$2,$3,$4,$5,$6)
+					ON CONFLICT (guild_id) DO UPDATE SET
+						guild_name = COALESCE(NULLIF(EXCLUDED.guild_name, ''), discord_server_configs.guild_name),
+						user_activity_channel_id = COALESCE(EXCLUDED.user_activity_channel_id, discord_server_configs.user_activity_channel_id),
+						updates_channel_id = COALESCE(EXCLUDED.updates_channel_id, discord_server_configs.updates_channel_id),
+						moderation_channel_id = COALESCE(EXCLUDED.moderation_channel_id, discord_server_configs.moderation_channel_id),
+						enabled = EXCLUDED.enabled`,
 					gid, sname, ua, up, mod, active,
 				)
 			}
@@ -1733,6 +1794,13 @@ func migrateDiscordAndSettings(ctx context.Context, src, dst *pgxpool.Pool, keyT
 			INSERT INTO system_settings (key, value) VALUES
 				('dantotsu_sync_enabled', 'false'::jsonb),
 				('discord_notifications_enabled', 'false'::jsonb)
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+		`)
+	} else {
+		_, _ = dst.Exec(ctx, `
+			INSERT INTO system_settings (key, value) VALUES
+				('dantotsu_sync_enabled', 'true'::jsonb),
+				('discord_notifications_enabled', 'true'::jsonb)
 			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
 		`)
 	}

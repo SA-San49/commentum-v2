@@ -141,3 +141,24 @@ func TestCanReviewAccessRequestHierarchy(t *testing.T) {
 		t.Fatal("owner should review super_admin requests")
 	}
 }
+
+func TestMatchesOwnerIdentity(t *testing.T) {
+	cfg := OwnerIdentityConfig{
+		AniListIDs: []string{"5724017"},
+		MALIDs:     []string{"13598844"},
+		SIMKLIDs:   []string{"5081635"},
+		DiscordIDs: []string{"612532963938271232"},
+	}
+	uAL := &UserProfile{LinkedAccounts: map[string]LinkedProvider{"anilist": {ProviderUserID: "5724017"}}}
+	if !MatchesOwnerIdentity(uAL, cfg) {
+		t.Fatal("expected AniList ID 5724017 to match owner config")
+	}
+	uDC := &UserProfile{Discord: &DiscordLinkInfo{DiscordUserID: "612532963938271232"}}
+	if !MatchesOwnerIdentity(uDC, cfg) {
+		t.Fatal("expected Discord ID to match owner config")
+	}
+	uOther := &UserProfile{LinkedAccounts: map[string]LinkedProvider{"anilist": {ProviderUserID: "999999"}}}
+	if MatchesOwnerIdentity(uOther, cfg) {
+		t.Fatal("did not expect non-owner ID to match owner config")
+	}
+}

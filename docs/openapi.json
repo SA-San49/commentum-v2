@@ -507,6 +507,18 @@
         }
       }
     },
+    "/v1/media/{tracker}/{media_id}/resolve": {
+      "get": {
+        "tags": ["Media"],
+        "summary": "Resolve cross-tracker media IDs (anilist, mal, simkl) using Fribb/AniZip/SIMKL mappings",
+        "parameters": [
+          { "name": "tracker", "in": "path", "required": true, "schema": { "type": "string", "enum": ["anilist", "mal", "simkl", "other"] } },
+          { "name": "media_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "scope", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Resolved media IDs across trackers" } }
+      }
+    },
     "/v1/comments": {
       "post": {
         "tags": ["Comments"],

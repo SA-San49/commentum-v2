@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -37,6 +38,11 @@ type Config struct {
 	DantotsuEnabled     bool
 	DantotsuAppAuth     string
 	DantotsuModToken    string
+	MediaAutoMapEnabled bool
+	OwnerAniListIDs     []string
+	OwnerMALIDs         []string
+	OwnerSIMKLIDs       []string
+	OwnerDiscordIDs     []string
 }
 
 func Load() (*Config, error) {
@@ -84,7 +90,31 @@ func Load() (*Config, error) {
 		DantotsuEnabled:     getenv("DANTOTSU_SYNC_ENABLED", "true") != "false",
 		DantotsuAppAuth:     getenv("DANTOTSU_APP_AUTH", "6*45Qp%W2RS@t38jkXoSKY588Ynj%n"),
 		DantotsuModToken:    firstNonEmpty(os.Getenv("DANTOTSU_MOD_AL_TOKEN"), os.Getenv("DANTOTSU_AL_TOKEN")),
+		MediaAutoMapEnabled: getenv("MEDIA_AUTO_MAP_ENABLED", "true") != "false",
+		OwnerAniListIDs:     parseIDList(os.Getenv("OWNER_ANILIST_IDS"), os.Getenv("OWNER_ANILIST_ID"), os.Getenv("OWNER_AL_ID")),
+		OwnerMALIDs:         parseIDList(os.Getenv("OWNER_MAL_IDS"), os.Getenv("OWNER_MAL_ID")),
+		OwnerSIMKLIDs:       parseIDList(os.Getenv("OWNER_SIMKL_IDS"), os.Getenv("OWNER_SIMKL_ID")),
+		OwnerDiscordIDs:     parseIDList(os.Getenv("OWNER_DISCORD_IDS"), os.Getenv("OWNER_DISCORD_ID")),
 	}, nil
+}
+
+func parseIDList(vals ...string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, raw := range vals {
+		for _, part := range strings.Split(raw, ",") {
+			clean := strings.TrimSpace(part)
+			if clean == "" {
+				continue
+			}
+			if _, ok := seen[clean]; ok {
+				continue
+			}
+			seen[clean] = struct{}{}
+			out = append(out, clean)
+		}
+	}
+	return out
 }
 
 func firstNonEmpty(vals ...string) string {

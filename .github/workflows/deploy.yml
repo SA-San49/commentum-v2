@@ -44,11 +44,12 @@ jobs:
           go test ./...
           go vet ./...
 
-      - name: Build Linux Go Binary
+      - name: Build Linux Go Binaries
         run: |
           mkdir -p dist
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/commentum ./cmd/api
-          ls -lh dist/commentum
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/migrate-v2 ./cmd/migrate-v2
+          ls -lh dist/commentum dist/migrate-v2
 
       - name: Typecheck & Build Next.js Web Portal
         run: |
@@ -61,6 +62,7 @@ jobs:
         run: |
           mkdir -p bundle/migrations bundle/deploy web-bundle
           cp dist/commentum bundle/commentum.next
+          cp dist/migrate-v2 bundle/migrate-v2.next
           cp migrations/*.sql bundle/migrations/
           cp deploy/commentum.service bundle/deploy/commentum.service
           cp deploy/commentum-web.service bundle/deploy/commentum-web.service
@@ -78,7 +80,7 @@ jobs:
           host: ${{ secrets.SERVER_IP }}
           username: root
           password: ${{ secrets.SSH_PASSWORD }}
-          source: "bundle/commentum.next,bundle/web-dist.tar.gz,bundle/migrations,bundle/deploy,bundle/.env.example"
+          source: "bundle/commentum.next,bundle/migrate-v2.next,bundle/web-dist.tar.gz,bundle/migrations,bundle/deploy,bundle/.env.example"
           target: "/root/commentum-api"
           strip_components: 1
 
@@ -93,8 +95,9 @@ jobs:
             APP_DIR=/root/commentum-api
             WEB_DIR=/root/commentum-web
 
-            chmod +x "$APP_DIR/commentum.next"
+            chmod +x "$APP_DIR/commentum.next" "$APP_DIR/migrate-v2.next"
             mv -f "$APP_DIR/commentum.next" "$APP_DIR/commentum"
+            mv -f "$APP_DIR/migrate-v2.next" "$APP_DIR/migrate-v2"
 
             if ! command -v node >/dev/null 2>&1 || [ "$(node -v | sed 's/v//' | cut -d. -f1)" -lt 20 ]; then
               curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
