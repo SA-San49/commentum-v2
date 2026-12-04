@@ -160,7 +160,7 @@ func (h *CommentsHandler) Create(w http.ResponseWriter, r *http.Request) {
 			Fields: []discord.EmbedField{
 				{Name: "Author", Value: user.Username, Inline: true},
 				{Name: "Client", Value: client.Name, Inline: true},
-				{Name: "Media ID", Value: strconv.FormatInt(comment.MediaID, 10), Inline: true},
+				{Name: "Media", Value: provider + ":" + req.MediaID, Inline: true},
 			},
 		})
 	}
@@ -576,9 +576,9 @@ func (h *CommentsHandler) Replies(w http.ResponseWriter, r *http.Request) {
 		sort = "oldest"
 	}
 	switch sort {
-	case "oldest", "newest", "top":
+	case "oldest", "newest", "highest_rated", "lowest_rated", "controversial", "top":
 	default:
-		writeError(w, http.StatusBadRequest, "invalid sort (expected oldest, newest, or top)")
+		writeError(w, http.StatusBadRequest, "invalid sort (expected newest, oldest, highest_rated, lowest_rated, or controversial)")
 		return
 	}
 

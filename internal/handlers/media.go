@@ -50,9 +50,9 @@ func (h *MediaHandler) GetComments(w http.ResponseWriter, r *http.Request) {
 		sort = "newest"
 	}
 	switch sort {
-	case "newest", "oldest", "top", "controversial":
+	case "newest", "oldest", "highest_rated", "lowest_rated", "controversial", "top":
 	default:
-		writeError(w, http.StatusBadRequest, "invalid sort (expected newest, oldest, top, or controversial)")
+		writeError(w, http.StatusBadRequest, "invalid sort (expected newest, oldest, highest_rated, lowest_rated, or controversial)")
 		return
 	}
 
@@ -149,9 +149,15 @@ func (h *MediaHandler) GetComments(w http.ResponseWriter, r *http.Request) {
 		totalPages = int(math.Max(1, math.Ceil(float64(res.TotalRoots)/float64(limit))))
 	}
 
+	mediaIDs := res.MediaIDs
+	if len(mediaIDs) == 0 {
+		mediaIDs = map[string]string{provider: externalID}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":             true,
-		"media_id":            res.MediaID,
+		"tracker":             provider,
+		"media_ids":           mediaIDs,
 		"merged":              res.Merged,
 		"decorations_enabled": cfg.DecorationsEnabled,
 		"comments":            res.Comments,

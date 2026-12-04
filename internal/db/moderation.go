@@ -789,5 +789,11 @@ func GetUserComments(ctx context.Context, pool *pgxpool.Pool, targetUserID int64
 		}
 		list = append(list, c)
 	}
-	return list, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if err := AttachCommentMediaIDs(ctx, pool, list); err != nil {
+		return nil, 0, err
+	}
+	return list, total, nil
 }

@@ -20,8 +20,9 @@ type Notification struct {
 	ActorID     *int64          `json:"actor_id,omitempty"`
 	ActorName   *string         `json:"actor_username,omitempty"`
 	ActorAvatar *string         `json:"actor_avatar_url,omitempty"`
-	CommentID   *int64          `json:"comment_id,omitempty"`
-	MediaID     *int64          `json:"media_id,omitempty"`
+	CommentID   *int64            `json:"comment_id,omitempty"`
+	MediaID     *int64            `json:"-"`
+	MediaIDs    map[string]string `json:"media_ids,omitempty"`
 	Metadata    json.RawMessage `json:"metadata"`
 	IsRead      bool            `json:"is_read"`
 	ReadAt      *time.Time      `json:"read_at,omitempty"`
@@ -255,6 +256,24 @@ func ListNotifications(ctx context.Context, pool *pgxpool.Pool, userID int64, ty
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, 0, nil, err
+	}
+
+	mediaIDs := make([]int64, 0, len(list))
+	for _, n := range list {
+		if n.MediaID != nil {
+			mediaIDs = append(mediaIDs, *n.MediaID)
+		}
+	}
+	byMedia, err := LoadMediaExternalIDs(ctx, pool, mediaIDs)
+	if err != nil {
+		return nil, 0, 0, nil, err
+	}
+	for i := range list {
+		if list[i].MediaID != nil {
+			if m := byMedia[*list[i].MediaID]; len(m) > 0 {
+				list[i].MediaIDs = m
+			}
+		}
 	}
 
 	unreadTotal, byType, err := GetUnreadCountsByType(ctx, pool, userID)

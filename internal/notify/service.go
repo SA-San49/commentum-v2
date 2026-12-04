@@ -175,7 +175,14 @@ func (s *Service) Dispatch(ctx context.Context, ev Event) error {
 		dataPayload["comment_id"] = fmt.Sprintf("%d", *ev.CommentID)
 	}
 	if ev.MediaID != nil {
-		dataPayload["media_id"] = fmt.Sprintf("%d", *ev.MediaID)
+		if extIDs, merr := db.GetMediaExternalIDs(ctx, s.pool, *ev.MediaID); merr == nil && len(extIDs) > 0 {
+			if encoded, jerr := json.Marshal(extIDs); jerr == nil {
+				dataPayload["media_ids"] = string(encoded)
+			}
+			for tracker, extID := range extIDs {
+				dataPayload[tracker+"_media_id"] = extID
+			}
+		}
 	}
 
 	for _, tok := range tokens {

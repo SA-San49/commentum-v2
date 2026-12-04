@@ -97,3 +97,75 @@ func ResolveOrCreateMedia(ctx context.Context, pool *pgxpool.Pool, provider, ext
 	}
 	return mediaID, nil
 }
+
+// LoadMediaExternalIDs batch-loads external tracker media IDs (e.g. {"anilist": "21", "mal": "21"})
+// keyed by internal media.id.
+func LoadMediaExternalIDs(ctx context.Context, pool *pgxpool.Pool, mediaIDs []int64) (map[int64]map[string]string, error) {
+	out := make(map[int64]map[string]string)
+	if len(mediaIDs) == 0 {
+		return out, nil
+	}
+
+	seen := make(map[int64]struct{}, len(mediaIDs))
+	uniqueIDs := make([]int64, 0, len(mediaIDs))
+	for _, id := range mediaIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if len(uniqueIDs) == 0 {
+		return out, nil
+	}
+
+	rows, err := pool.Query(
+		ctx,
+		`SELECT media_id, provider, external_id, scope
+		 FROM media_providers
+		 WHERE media_id = ANY($1)
+		 ORDER BY media_id ASC, provider ASC, scope ASC`,
+		uniqueIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var mid int64
+		var provider, externalID, scope string
+		if err := rows.Scan(&mid, &provider, &externalID, &scope); err != nil {
+			return nil, err
+		}
+		if out[mid] == nil {
+			out[mid] = make(map[string]string)
+		}
+		key := provider
+		if scope != "" {
+			if _, exists := out[mid][key]; exists {
+				key = provider + ":" + scope
+			}
+		}
+		out[mid][key] = externalID
+	}
+	return out, rows.Err()
+}
+
+// GetMediaExternalIDs returns external tracker IDs for a single internal media.id.
+func GetMediaExternalIDs(ctx context.Context, pool *pgxpool.Pool, mediaID int64) (map[string]string, error) {
+	if mediaID <= 0 {
+		return map[string]string{}, nil
+	}
+	byMedia, err := LoadMediaExternalIDs(ctx, pool, []int64{mediaID})
+	if err != nil {
+		return nil, err
+	}
+	if m := byMedia[mediaID]; m != nil {
+		return m, nil
+	}
+	return map[string]string{}, nil
+}

@@ -43,10 +43,11 @@ type CommentAuthor struct {
 }
 
 type Comment struct {
-	ID                int64          `json:"id"`
-	MediaID           int64          `json:"media_id"`
-	ClientID          int64          `json:"-"`
-	SourceProvider    string         `json:"tracker"`
+	ID                int64             `json:"id"`
+	MediaID           int64             `json:"-"`
+	ClientID          int64             `json:"-"`
+	SourceProvider    string            `json:"tracker"`
+	MediaIDs          map[string]string `json:"media_ids,omitempty"`
 	ParentID          *int64         `json:"parent_id,omitempty"`
 	Depth             int            `json:"depth"`
 	Content           string         `json:"content"`
@@ -587,6 +588,9 @@ func GetCommentByID(ctx context.Context, pool *pgxpool.Pool, commentID int64, vi
 	if err := attachLinkedAccounts(ctx, pool, []*Comment{c}); err != nil {
 		return nil, err
 	}
+	if err := AttachCommentMediaIDs(ctx, pool, []*Comment{c}); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -606,13 +610,15 @@ type MediaCommentsQuery struct {
 }
 
 type MediaCommentsResult struct {
-	MediaID    *int64     `json:"media_id"`
-	Merged     bool       `json:"merged"`
-	Comments   []*Comment `json:"comments"`
-	TotalRoots int        `json:"total_roots"`
-	TotalCount int        `json:"total_comments"`
-	TotalUp    int        `json:"total_upvotes"`
-	TotalDown  int        `json:"total_downvotes"`
+	MediaID    *int64            `json:"-"`
+	Tracker    string            `json:"tracker"`
+	MediaIDs   map[string]string `json:"media_ids"`
+	Merged     bool              `json:"merged"`
+	Comments   []*Comment        `json:"comments"`
+	TotalRoots int               `json:"total_roots"`
+	TotalCount int               `json:"total_comments"`
+	TotalUp    int               `json:"total_upvotes"`
+	TotalDown  int               `json:"total_downvotes"`
 }
 
 func GetMediaComments(ctx context.Context, pool *pgxpool.Pool, q MediaCommentsQuery) (*MediaCommentsResult, error) {
@@ -620,6 +626,8 @@ func GetMediaComments(ctx context.Context, pool *pgxpool.Pool, q MediaCommentsQu
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return &MediaCommentsResult{
+				Tracker:  q.Provider,
+				MediaIDs: map[string]string{q.Provider: q.ExternalID},
 				Merged:   q.Merge,
 				Comments: []*Comment{},
 			}, nil
@@ -658,8 +666,10 @@ func GetMediaComments(ctx context.Context, pool *pgxpool.Pool, q MediaCommentsQu
 	switch q.Sort {
 	case "oldest":
 		orderCols = "pinned DESC, pinned_at DESC NULLS LAST, created_at ASC"
-	case "top":
-		orderCols = "pinned DESC, pinned_at DESC NULLS LAST, vote_score DESC, created_at DESC"
+	case "highest_rated", "top":
+		orderCols = "pinned DESC, pinned_at DESC NULLS LAST, vote_score DESC, upvotes DESC, created_at DESC"
+	case "lowest_rated":
+		orderCols = "pinned DESC, pinned_at DESC NULLS LAST, vote_score ASC, downvotes DESC, created_at DESC"
 	case "controversial":
 		orderCols = "pinned DESC, pinned_at DESC NULLS LAST, LEAST(upvotes, downvotes) DESC, created_at DESC"
 	}
@@ -725,9 +735,21 @@ func GetMediaComments(ctx context.Context, pool *pgxpool.Pool, q MediaCommentsQu
 	if err := attachLinkedAccounts(ctx, pool, roots); err != nil {
 		return nil, err
 	}
+	mediaIDs, err := GetMediaExternalIDs(ctx, pool, mediaID)
+	if err != nil {
+		return nil, err
+	}
+	if len(mediaIDs) == 0 {
+		mediaIDs = map[string]string{q.Provider: q.ExternalID}
+	}
+	for _, c := range roots {
+		c.MediaIDs = mediaIDs
+	}
 
 	return &MediaCommentsResult{
 		MediaID:    &mediaID,
+		Tracker:    q.Provider,
+		MediaIDs:   mediaIDs,
 		Merged:     q.Merge,
 		Comments:   roots,
 		TotalRoots: totalRoots,
@@ -801,6 +823,29 @@ func scanComment(row pgx.Row, hasViewer bool, decorationsEnabled bool) (*Comment
 	}
 
 	return &c, nil
+}
+
+// AttachCommentMediaIDs batch-populates external tracker IDs (e.g. {"anilist":"21"}) on comments.
+func AttachCommentMediaIDs(ctx context.Context, pool *pgxpool.Pool, comments []*Comment) error {
+	if len(comments) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(comments))
+	for _, c := range comments {
+		if c != nil && c.MediaID > 0 {
+			ids = append(ids, c.MediaID)
+		}
+	}
+	byMedia, err := LoadMediaExternalIDs(ctx, pool, ids)
+	if err != nil {
+		return err
+	}
+	for _, c := range comments {
+		if c != nil && len(byMedia[c.MediaID]) > 0 {
+			c.MediaIDs = byMedia[c.MediaID]
+		}
+	}
+	return nil
 }
 
 func attachLinkedAccounts(ctx context.Context, pool *pgxpool.Pool, comments []*Comment) error {
@@ -919,8 +964,12 @@ func GetCommentReplies(ctx context.Context, pool *pgxpool.Pool, parentID int64, 
 	switch sort {
 	case "newest":
 		orderCols = "c.created_at DESC"
-	case "top":
-		orderCols = "c.vote_score DESC, c.created_at ASC"
+	case "highest_rated", "top":
+		orderCols = "c.vote_score DESC, c.upvotes DESC, c.created_at ASC"
+	case "lowest_rated":
+		orderCols = "c.vote_score ASC, c.downvotes DESC, c.created_at ASC"
+	case "controversial":
+		orderCols = "LEAST(c.upvotes, c.downvotes) DESC, c.created_at ASC"
 	}
 
 	var uid int64
@@ -971,6 +1020,9 @@ func GetCommentReplies(ctx context.Context, pool *pgxpool.Pool, parentID int64, 
 	}
 
 	if err := attachLinkedAccounts(ctx, pool, replies); err != nil {
+		return nil, err
+	}
+	if err := AttachCommentMediaIDs(ctx, pool, replies); err != nil {
 		return nil, err
 	}
 

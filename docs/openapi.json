@@ -3,7 +3,7 @@
   "info": {
     "title": "Commentum API",
     "version": "3.0.0",
-    "description": "Cross-provider anime and manga comments API supporting unified accounts (AniList, MAL, SIMKL), threaded replies, votes, moderation, points, profile customizations, in-app notifications, and announcements."
+    "description": "Cross-tracker anime and manga comments API supporting unified accounts (AniList, MAL, SIMKL), threaded replies, votes, moderation, points, profile customizations, in-app notifications, and announcements."
   },
   "servers": [
     {
@@ -154,8 +154,8 @@
         "type": "object",
         "properties": {
           "id": { "type": "integer", "format": "int64" },
-          "media_id": { "type": "integer", "format": "int64" },
-          "tracker": { "type": "string", "enum": ["anilist", "mal", "simkl"], "example": "anilist" },
+          "tracker": { "type": "string", "enum": ["anilist", "mal", "simkl", "other"], "example": "anilist" },
+          "media_ids": { "type": "object", "additionalProperties": { "type": "string" }, "example": { "anilist": "21", "mal": "21" }, "description": "Mapped external media IDs keyed by tracker" },
           "parent_id": { "type": "integer", "format": "int64", "nullable": true },
           "depth": { "type": "integer" },
           "content": { "type": "string" },
@@ -227,7 +227,7 @@
           "actor_username": { "type": "string", "nullable": true },
           "actor_avatar_url": { "type": "string", "nullable": true },
           "comment_id": { "type": "integer", "format": "int64", "nullable": true },
-          "media_id": { "type": "integer", "format": "int64", "nullable": true },
+          "media_ids": { "type": "object", "additionalProperties": { "type": "string" }, "nullable": true, "description": "Mapped external media IDs keyed by tracker" },
           "metadata": { "type": "object" },
           "is_read": { "type": "boolean" },
           "read_at": { "type": "string", "format": "date-time", "nullable": true },
@@ -399,7 +399,7 @@
           { "name": "tracker", "in": "path", "required": true, "schema": { "type": "string", "enum": ["anilist", "mal", "simkl", "other"], "default": "anilist" }, "example": "anilist" },
           { "name": "media_id", "in": "path", "required": true, "schema": { "type": "string", "default": "21" }, "example": "21" },
           { "name": "scope", "in": "query", "schema": { "type": "string" } },
-          { "name": "sort", "in": "query", "schema": { "type": "string", "enum": ["newest", "oldest", "top", "controversial"], "default": "newest" } },
+          { "name": "sort", "in": "query", "schema": { "type": "string", "enum": ["newest", "oldest", "highest_rated", "lowest_rated", "controversial", "top"], "default": "newest" } },
           { "name": "tag", "in": "query", "schema": { "type": "integer", "minimum": 0 }, "description": "Filter by episode/chapter number" },
           { "name": "label", "in": "query", "schema": { "type": "string" }, "description": "Filter by label (e.g. general, review)" },
           { "name": "merge", "in": "query", "schema": { "type": "boolean", "default": true }, "description": "Merge comments across mapped trackers" },
@@ -512,7 +512,7 @@
         "security": [{}, { "BearerAuth": [] }],
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } },
-          { "name": "sort", "in": "query", "schema": { "type": "string", "enum": ["oldest", "newest", "top"], "default": "oldest" } },
+          { "name": "sort", "in": "query", "schema": { "type": "string", "enum": ["oldest", "newest", "highest_rated", "lowest_rated", "controversial", "top"], "default": "oldest" } },
           { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1, "minimum": 1 } },
           { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20, "minimum": 1, "maximum": 100 } }
         ],
@@ -1208,7 +1208,7 @@
     "/v1/ops/media-mappings": {
       "post": {
         "tags": ["Ops"],
-        "summary": "Batch-upsert cross-provider media mappings (admin+)",
+        "summary": "Batch-upsert cross-tracker media mappings (admin+)",
         "security": [{ "BearerAuth": [] }],
         "requestBody": {
           "required": true,

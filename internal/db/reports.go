@@ -36,12 +36,13 @@ type Report struct {
 
 type ReportQueueItem struct {
 	Report
-	CommentContent  string  `json:"comment_content"`
-	CommentDeleted  bool    `json:"comment_deleted"`
-	MediaID         int64   `json:"media_id"`
-	AuthorID        int64   `json:"author_id"`
-	AuthorUsername  string  `json:"author_username"`
-	AuthorAvatarURL *string `json:"author_avatar_url,omitempty"`
+	CommentContent  string            `json:"comment_content"`
+	CommentDeleted  bool              `json:"comment_deleted"`
+	MediaID         int64             `json:"-"`
+	MediaIDs        map[string]string `json:"media_ids,omitempty"`
+	AuthorID        int64             `json:"author_id"`
+	AuthorUsername  string            `json:"author_username"`
+	AuthorAvatarURL *string           `json:"author_avatar_url,omitempty"`
 }
 
 func CreateReport(ctx context.Context, pool *pgxpool.Pool, commentID, reporterID int64, reason, notes string, settings RuntimeSettings) (*Report, error) {
@@ -157,7 +158,23 @@ func GetReportsQueue(ctx context.Context, pool *pgxpool.Pool, statusFilter strin
 		}
 		items = append(items, item)
 	}
-	return items, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	mediaIDs := make([]int64, 0, len(items))
+	for _, it := range items {
+		mediaIDs = append(mediaIDs, it.MediaID)
+	}
+	byMedia, err := LoadMediaExternalIDs(ctx, pool, mediaIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range items {
+		if m := byMedia[items[i].MediaID]; len(m) > 0 {
+			items[i].MediaIDs = m
+		}
+	}
+	return items, total, nil
 }
 
 func ResolveReport(ctx context.Context, pool *pgxpool.Pool, reportID int64, actorID int64, resolution, reviewNotes string, deleteComment bool) (*Report, error) {
