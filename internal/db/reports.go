@@ -113,11 +113,27 @@ func CreateReport(ctx context.Context, pool *pgxpool.Pool, commentID, reporterID
 }
 
 func GetReportsQueue(ctx context.Context, pool *pgxpool.Pool, statusFilter string, page, limit int) ([]ReportQueueItem, int, error) {
+	return GetReportsQueueScoped(ctx, pool, statusFilter, nil, page, limit)
+}
+
+func GetReportsQueueScoped(ctx context.Context, pool *pgxpool.Pool, statusFilter string, clientID *int64, page, limit int) ([]ReportQueueItem, int, error) {
 	if statusFilter == "" {
 		statusFilter = "pending"
 	}
+	var cid int64
+	if clientID != nil {
+		cid = *clientID
+	}
 	var total int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM reports WHERE status = $1`, statusFilter).Scan(&total); err != nil {
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*)
+		 FROM reports r
+		 JOIN comments c ON c.id = r.comment_id
+		 WHERE r.status = $1
+		   AND ($2 = 0 OR c.client_id = $2)`,
+		statusFilter, cid,
+	).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
@@ -133,9 +149,10 @@ func GetReportsQueue(ctx context.Context, pool *pgxpool.Pool, statusFilter strin
 		 JOIN comments c ON c.id = r.comment_id
 		 JOIN users auth ON auth.id = c.user_id
 		 WHERE r.status = $1
+		   AND ($2 = 0 OR c.client_id = $2)
 		 ORDER BY r.created_at DESC
-		 LIMIT $2 OFFSET $3`,
-		statusFilter, limit, offset,
+		 LIMIT $3 OFFSET $4`,
+		statusFilter, cid, limit, offset,
 	)
 	if err != nil {
 		return nil, 0, err

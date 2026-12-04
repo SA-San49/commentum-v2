@@ -105,6 +105,10 @@ func (s *Service) VerifyRequest(signatureHex, timestamp string, body []byte) boo
 }
 
 func (s *Service) DispatchAsync(eventType string, embed Embed) {
+	s.DispatchClientAsync(eventType, 0, embed)
+}
+
+func (s *Service) DispatchClientAsync(eventType string, clientID int64, embed Embed) {
 	if s.botToken == "" {
 		return
 	}
@@ -119,6 +123,10 @@ func (s *Service) DispatchAsync(eventType string, embed Embed) {
 			return
 		}
 		for _, srv := range servers {
+			// Developer Discord servers (client_id != nil) only receive events for their own app.
+			if srv.ClientID != nil && *srv.ClientID > 0 && (clientID <= 0 || *srv.ClientID != clientID) {
+				continue
+			}
 			if len(srv.NotificationTypes) > 0 && !slices.Contains(srv.NotificationTypes, eventType) {
 				continue
 			}
@@ -267,6 +275,163 @@ func (s *Service) SendDirectMessage(ctx context.Context, discordUserID string, e
 	return err
 }
 
+type GuildSetupResult struct {
+	GuildID           string `json:"guild_id"`
+	GuildName         string `json:"guild_name"`
+	ModRoleID         string `json:"mod_role_id"`
+	CategoryID        string `json:"category_id"`
+	ActivityChannelID string `json:"activity_channel_id"`
+	UpdatesChannelID  string `json:"updates_channel_id"`
+	ModChannelID      string `json:"mod_channel_id"`
+}
+
+// SetupServerForApp idempotently creates the "Commentum Mod" role, "Commentum Logs" category,
+// and 3 channels (#comment-feed, #comment-update, private #comment-mod) in a Discord server.
+func (s *Service) SetupServerForApp(ctx context.Context, guildID, appName string, clientID *int64) (*GuildSetupResult, error) {
+	if s.botToken == "" {
+		return nil, fmt.Errorf("DISCORD_BOT_TOKEN is not configured")
+	}
+	guildID = strings.TrimSpace(guildID)
+	if guildID == "" {
+		return nil, fmt.Errorf("guild_id is required")
+	}
+
+	var guild struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := s.doDiscordJSON(ctx, http.MethodGet, "/guilds/"+guildID, nil, &guild); err != nil {
+		return nil, fmt.Errorf("bot cannot access server %s (ensure bot is invited with Administrator permission): %w", guildID, err)
+	}
+
+	var roles []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := s.doDiscordJSON(ctx, http.MethodGet, "/guilds/"+guildID+"/roles", nil, &roles); err != nil {
+		return nil, err
+	}
+	var modRoleID string
+	for _, r := range roles {
+		if strings.EqualFold(r.Name, "Commentum Mod") || strings.EqualFold(r.Name, "comment mod") {
+			modRoleID = r.ID
+			break
+		}
+	}
+	if modRoleID == "" {
+		var createdRole struct {
+			ID string `json:"id"`
+		}
+		if err := s.doDiscordJSON(ctx, http.MethodPost, "/guilds/"+guildID+"/roles", map[string]any{
+			"name":        "Commentum Mod",
+			"color":       0x57F287,
+			"hoist":       false,
+			"mentionable": true,
+			"reason":      "Auto-created by Commentum for app moderation (" + appName + ")",
+		}, &createdRole); err != nil {
+			return nil, fmt.Errorf("create Commentum Mod role: %w", err)
+		}
+		modRoleID = createdRole.ID
+	}
+
+	var channels []struct {
+		ID       string  `json:"id"`
+		Name     string  `json:"name"`
+		Type     int     `json:"type"`
+		ParentID *string `json:"parent_id"`
+	}
+	if err := s.doDiscordJSON(ctx, http.MethodGet, "/guilds/"+guildID+"/channels", nil, &channels); err != nil {
+		return nil, err
+	}
+
+	var categoryID, feedCh, updateCh, modCh string
+	for _, ch := range channels {
+		if ch.Type == 4 && strings.EqualFold(ch.Name, "Commentum Logs") {
+			categoryID = ch.ID
+			break
+		}
+	}
+	if categoryID == "" {
+		var createdCat struct {
+			ID string `json:"id"`
+		}
+		if err := s.doDiscordJSON(ctx, http.MethodPost, "/guilds/"+guildID+"/channels", map[string]any{
+			"name": "Commentum Logs",
+			"type": 4,
+		}, &createdCat); err != nil {
+			return nil, fmt.Errorf("create Commentum Logs category: %w", err)
+		}
+		categoryID = createdCat.ID
+	}
+
+	for _, ch := range channels {
+		if ch.Type != 0 {
+			continue
+		}
+		switch strings.ToLower(ch.Name) {
+		case "comment-feed":
+			feedCh = ch.ID
+		case "comment-update":
+			updateCh = ch.ID
+		case "comment-mod":
+			modCh = ch.ID
+		}
+	}
+
+	ensureChannel := func(existingID, name string, private bool) (string, error) {
+		if existingID != "" {
+			return existingID, nil
+		}
+		body := map[string]any{
+			"name":      name,
+			"type":      0,
+			"parent_id": categoryID,
+		}
+		if private {
+			overwrites := []map[string]any{
+				{"id": guildID, "type": 0, "allow": "0", "deny": "1024"},
+				{"id": modRoleID, "type": 0, "allow": "66560", "deny": "0"},
+			}
+			if s.clientID != "" {
+				overwrites = append(overwrites, map[string]any{"id": s.clientID, "type": 1, "allow": "84992", "deny": "0"})
+			}
+			body["permission_overwrites"] = overwrites
+		}
+		var created struct {
+			ID string `json:"id"`
+		}
+		if err := s.doDiscordJSON(ctx, http.MethodPost, "/guilds/"+guildID+"/channels", body, &created); err != nil {
+			return "", err
+		}
+		return created.ID, nil
+	}
+
+	var err error
+	if feedCh, err = ensureChannel(feedCh, "comment-feed", false); err != nil {
+		return nil, fmt.Errorf("create comment-feed: %w", err)
+	}
+	if updateCh, err = ensureChannel(updateCh, "comment-update", false); err != nil {
+		return nil, fmt.Errorf("create comment-update: %w", err)
+	}
+	if modCh, err = ensureChannel(modCh, "comment-mod", true); err != nil {
+		return nil, fmt.Errorf("create comment-mod: %w", err)
+	}
+
+	if _, err := db.SaveDiscordGuildAppSetup(ctx, s.pool, guildID, guild.Name, clientID, modRoleID, feedCh, updateCh, modCh); err != nil {
+		return nil, err
+	}
+
+	return &GuildSetupResult{
+		GuildID:           guildID,
+		GuildName:         guild.Name,
+		ModRoleID:         modRoleID,
+		CategoryID:        categoryID,
+		ActivityChannelID: feedCh,
+		UpdatesChannelID:  updateCh,
+		ModChannelID:      modCh,
+	}, nil
+}
+
 func (s *Service) SyncGlobalCommands(ctx context.Context) error {
 	if s.botToken == "" || s.clientID == "" {
 		return fmt.Errorf("DISCORD_BOT_TOKEN and DISCORD_CLIENT_ID are required")
@@ -290,9 +455,17 @@ func (s *Service) SyncGlobalCommands(ctx context.Context) error {
 	commands := []map[string]any{
 		{"name": "help", "description": "List available Commentum commands"},
 		{"name": "stats", "description": "Show Commentum system statistics"},
-		{"name": "link", "description": "Link your Discord account to your Commentum user", "options": []any{
+		{"name": "link", "description": "Link your Discord account (pass tracker ID or leave ID empty for private token form)", "options": []any{
 			providerOpt,
-			strOpt("provider_user_id", "Your AniList/MAL/SIMKL user ID", true),
+			strOpt("provider_user_id", "Your AniList/MAL/SIMKL user ID (optional: omit to paste token privately)", false),
+		}},
+		{"name": "request_app", "description": "Apply for an X-Api-Token for your app or site (opens private form)"},
+		{"name": "request_role", "description": "Apply for moderator, admin, or super_admin access (opens private form)"},
+		{"name": "myapp", "description": "View your approved app details or rotate X-Api-Token", "options": []any{
+			map[string]any{"name": "rotate_token", "description": "Set true to issue a fresh X-Api-Token", "type": 5, "required": false},
+		}},
+		{"name": "setup", "description": "Auto-create Commentum Mod role and 3 log channels for this Discord server", "options": []any{
+			strOpt("app_slug", "Your app slug (required only if you own multiple apps)", false),
 		}},
 		{"name": "user", "description": "View a Commentum user profile", "options": []any{intOpt("user_id", "Commentum user ID", true)}},
 		{"name": "comment", "description": "Inspect a comment by ID", "options": []any{intOpt("comment_id", "Comment ID", true)}},

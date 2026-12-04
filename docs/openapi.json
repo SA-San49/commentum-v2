@@ -1342,8 +1342,9 @@
     "/v1/requests/app": {
       "post": {
         "tags": ["Requests"],
-        "summary": "Request an X-Api-Token for your app or site (notifies Discord staff channel)",
-        "security": [{ "BearerAuth": [] }],
+        "summary": "Request an X-Api-Token for your app or site (1-step JWT or tracker token; optional Discord auto-setup)",
+        "description": "Submit an app request using either a Bearer JWT, `X-Tracker` + `X-Tracker-Token` headers, or `tracker` + `access_token` directly in the body.\n\n**Discord Auto-Setup (optional):** First invite the Commentum Bot to your Discord server with Administrator permission: [Invite Commentum Bot](https://discord.com/oauth2/authorize?client_id=1464283126510387488&permissions=8&integration_type=0&scope=bot%20applications.commands), then include `discord_server_id`. Upon approval, Commentum auto-creates the `Commentum Mod` role and 3 log channels on your server.",
+        "security": [{}, { "BearerAuth": [] }],
         "requestBody": {
           "required": true,
           "content": {
@@ -1352,12 +1353,15 @@
                 "type": "object",
                 "required": ["name", "reason"],
                 "properties": {
+                  "tracker": { "type": "string", "enum": ["anilist", "mal", "simkl"], "description": "Optional if using Bearer JWT or headers" },
+                  "access_token": { "type": "string", "description": "Tracker OAuth token (optional if using Bearer JWT or headers)" },
                   "name": { "type": "string", "minLength": 2, "maxLength": 80 },
                   "slug": { "type": "string" },
                   "description": { "type": "string" },
                   "website_url": { "type": "string" },
                   "platform": { "type": "string", "enum": ["android", "ios", "desktop", "web", "bot", "server", "other"] },
                   "expected_rpm": { "type": "integer", "default": 10000, "minimum": 1, "maximum": 1000000 },
+                  "discord_server_id": { "type": "string", "description": "Optional Discord Server ID to auto-create Commentum Mod role and 3 log channels on approval" },
                   "reason": { "type": "string", "minLength": 1, "maxLength": 2000 },
                   "contact": { "type": "string" }
                 }
@@ -1374,8 +1378,9 @@
     "/v1/requests/role": {
       "post": {
         "tags": ["Requests"],
-        "summary": "Request moderator, admin, or super_admin access (notifies Discord staff channel)",
-        "security": [{ "BearerAuth": [] }],
+        "summary": "Request moderator, admin, or super_admin access (1-step JWT or tracker token)",
+        "description": "Accepts Bearer JWT, `X-Tracker` + `X-Tracker-Token` headers, or `tracker` + `access_token` in JSON body.",
+        "security": [{}, { "BearerAuth": [] }],
         "requestBody": {
           "required": true,
           "content": {
@@ -1384,6 +1389,8 @@
                 "type": "object",
                 "required": ["requested_role", "reason"],
                 "properties": {
+                  "tracker": { "type": "string", "enum": ["anilist", "mal", "simkl"], "description": "Optional if using Bearer JWT or headers" },
+                  "access_token": { "type": "string", "description": "Tracker OAuth token (optional if using Bearer JWT or headers)" },
                   "requested_role": { "type": "string", "enum": ["moderator", "admin", "super_admin"] },
                   "reason": { "type": "string", "minLength": 1, "maxLength": 2000 },
                   "experience": { "type": "string" },

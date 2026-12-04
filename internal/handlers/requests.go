@@ -14,6 +14,7 @@ import (
 	"commentum/internal/discord"
 	"commentum/internal/middleware"
 	"commentum/internal/notify"
+	"commentum/internal/providers"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -21,40 +22,49 @@ import (
 type RequestsHandler struct {
 	pool       *pgxpool.Pool
 	cfg        *config.Config
+	verifier   *providers.Verifier
 	discordSvc *discord.Service
 	notifier   *notify.Service
 }
 
-func NewRequestsHandler(pool *pgxpool.Pool, cfg *config.Config, discordSvc *discord.Service, notifier *notify.Service) *RequestsHandler {
-	return &RequestsHandler{pool: pool, cfg: cfg, discordSvc: discordSvc, notifier: notifier}
+func NewRequestsHandler(pool *pgxpool.Pool, cfg *config.Config, verifier *providers.Verifier, discordSvc *discord.Service, notifier *notify.Service) *RequestsHandler {
+	return &RequestsHandler{pool: pool, cfg: cfg, verifier: verifier, discordSvc: discordSvc, notifier: notifier}
 }
 
 type submitAppRequestBody struct {
-	Name        string `json:"name"`
-	Slug        string `json:"slug"`
-	Description string `json:"description"`
-	WebsiteURL  string `json:"website_url"`
-	Platform    string `json:"platform"`
-	ExpectedRPM int    `json:"expected_rpm"`
-	Reason      string `json:"reason"`
-	Contact     string `json:"contact"`
+	Tracker         string `json:"tracker"`
+	Provider        string `json:"provider"`
+	AccessToken     string `json:"access_token"`
+	Name            string `json:"name"`
+	Slug            string `json:"slug"`
+	Description     string `json:"description"`
+	WebsiteURL      string `json:"website_url"`
+	Platform        string `json:"platform"`
+	ExpectedRPM     int    `json:"expected_rpm"`
+	DiscordServerID string `json:"discord_server_id"`
+	Reason          string `json:"reason"`
+	Contact         string `json:"contact"`
 }
 
 func (h *RequestsHandler) SubmitApp(w http.ResponseWriter, r *http.Request) {
-	user, ok := middleware.UserFromContext(r.Context())
+	var req submitAppRequestBody
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+
+	rawTracker := req.Tracker
+	if strings.TrimSpace(rawTracker) == "" {
+		rawTracker = req.Provider
+	}
+	user, issuedJWT, ok := h.resolveApplicant(w, r, rawTracker, req.AccessToken)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if rejectIfRestricted(w, user) {
 		return
 	}
 
-	var req submitAppRequestBody
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
-		return
-	}
 	req.Name = strings.TrimSpace(req.Name)
 	if len(req.Name) < 2 || len(req.Name) > 80 {
 		writeError(w, http.StatusBadRequest, "name must be between 2 and 80 characters")
@@ -86,32 +96,37 @@ func (h *RequestsHandler) SubmitApp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	created, err := db.CreateAccessRequest(r.Context(), h.pool, db.CreateAccessRequestParams{
-		UserID:         user.ID,
-		CurrentRole:    user.Role,
-		RequestType:    "client_app",
-		AppName:        req.Name,
-		AppSlug:        slug,
-		AppDescription: strings.TrimSpace(req.Description),
-		AppWebsiteURL:  strings.TrimSpace(req.WebsiteURL),
-		AppPlatform:    platform,
-		ExpectedRPM:    req.ExpectedRPM,
-		Reason:         req.Reason,
-		Contact:        req.Contact,
+		UserID:          user.ID,
+		CurrentRole:     user.Role,
+		RequestType:     "client_app",
+		AppName:         req.Name,
+		AppSlug:         slug,
+		AppDescription:  strings.TrimSpace(req.Description),
+		AppWebsiteURL:   strings.TrimSpace(req.WebsiteURL),
+		AppPlatform:     platform,
+		ExpectedRPM:     req.ExpectedRPM,
+		DiscordServerID: strings.TrimSpace(req.DiscordServerID),
+		Reason:          req.Reason,
+		Contact:         req.Contact,
 	})
 	if err != nil {
 		handleRequestCreateError(w, err)
 		return
 	}
 
-	h.dispatchAccessRequestDiscordAsync(created, user)
+	DispatchAccessRequestDiscordAsync(h.pool, h.cfg, h.discordSvc, created, user)
 
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"success": true,
-		"request": created,
-	})
+	resp := map[string]any{"success": true, "request": created}
+	if issuedJWT != "" {
+		resp["access_token"] = issuedJWT
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 type submitRoleRequestBody struct {
+	Tracker       string `json:"tracker"`
+	Provider      string `json:"provider"`
+	AccessToken   string `json:"access_token"`
 	RequestedRole string `json:"requested_role"`
 	Reason        string `json:"reason"`
 	Experience    string `json:"experience"`
@@ -119,20 +134,24 @@ type submitRoleRequestBody struct {
 }
 
 func (h *RequestsHandler) SubmitRole(w http.ResponseWriter, r *http.Request) {
-	user, ok := middleware.UserFromContext(r.Context())
+	var req submitRoleRequestBody
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+
+	rawTracker := req.Tracker
+	if strings.TrimSpace(rawTracker) == "" {
+		rawTracker = req.Provider
+	}
+	user, issuedJWT, ok := h.resolveApplicant(w, r, rawTracker, req.AccessToken)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	if rejectIfRestricted(w, user) {
 		return
 	}
 
-	var req submitRoleRequestBody
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
-		return
-	}
 	role := strings.ToLower(strings.TrimSpace(req.RequestedRole))
 	switch role {
 	case "moderator", "admin", "super_admin":
@@ -159,12 +178,45 @@ func (h *RequestsHandler) SubmitRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.dispatchAccessRequestDiscordAsync(created, user)
+	DispatchAccessRequestDiscordAsync(h.pool, h.cfg, h.discordSvc, created, user)
 
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"success": true,
-		"request": created,
-	})
+	resp := map[string]any{"success": true, "request": created}
+	if issuedJWT != "" {
+		resp["access_token"] = issuedJWT
+	}
+	writeJSON(w, http.StatusCreated, resp)
+}
+
+func (h *RequestsHandler) resolveApplicant(w http.ResponseWriter, r *http.Request, bodyTracker, bodyToken string) (*db.UserProfile, string, bool) {
+	if user, ok := middleware.UserFromContext(r.Context()); ok {
+		return user, "", true
+	}
+	if strings.TrimSpace(bodyTracker) == "" || strings.TrimSpace(bodyToken) == "" {
+		writeError(w, http.StatusUnauthorized, "send Bearer token, X-Tracker + X-Tracker-Token headers, or tracker + access_token in body")
+		return nil, "", false
+	}
+	user, err := middleware.AuthenticateTrackerToken(r.Context(), h.pool, h.verifier, h.cfg, bodyTracker, bodyToken)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return nil, "", false
+	}
+	clientID := int64(1)
+	if c, ok := middleware.ClientFromContext(r.Context()); ok {
+		clientID = c.ID
+	}
+	var jwtToken string
+	if refreshTok, err := auth.GenerateShortToken("cmtr_", 24); err == nil {
+		expRefresh := time.Now().Add(h.cfg.RefreshTTL)
+		if sess, serr := db.CreateSession(r.Context(), h.pool, user.ID, clientID, auth.HashToken(refreshTok), expRefresh); serr == nil {
+			jwtToken, _ = auth.SignJWT(h.cfg.JWTSecret, auth.Claims{
+				UserID:     user.ID,
+				ClientID:   clientID,
+				SessionNum: sess.SessionNum,
+				ExpiresAt:  time.Now().Add(h.cfg.JWTTTL).Unix(),
+			})
+		}
+	}
+	return user, jwtToken, true
 }
 
 func (h *RequestsHandler) ListMine(w http.ResponseWriter, r *http.Request) {
@@ -232,7 +284,7 @@ func (h *RequestsHandler) reviewHTTP(w http.ResponseWriter, r *http.Request, app
 		}
 	}
 
-	updated, client, _, err := ReviewAndNotifyAccessRequest(r.Context(), h.pool, h.discordSvc, h.notifier, reqID, actor, approve, body.Notes, true)
+	outcome, err := ReviewAndNotifyAccessRequest(r.Context(), h.pool, h.discordSvc, h.notifier, reqID, actor, approve, body.Notes, true)
 	if err != nil {
 		switch {
 		case errors.Is(err, db.ErrRequestNotFound):
@@ -247,10 +299,15 @@ func (h *RequestsHandler) reviewHTTP(w http.ResponseWriter, r *http.Request, app
 		return
 	}
 
-	resp := map[string]any{"success": true, "request": updated}
-	if client != nil {
-		resp["app"] = client
-		resp["api_token"] = client.APIToken
+	resp := map[string]any{"success": true, "request": outcome.Request}
+	if outcome.Client != nil {
+		resp["app"] = outcome.Client
+		resp["api_token"] = outcome.Client.APIToken
+	}
+	if outcome.Setup != nil {
+		resp["discord_setup"] = outcome.Setup
+	} else if outcome.SetupWarning != "" {
+		resp["discord_setup_warning"] = outcome.SetupWarning
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -266,24 +323,24 @@ func handleRequestCreateError(w http.ResponseWriter, err error) {
 	}
 }
 
-func (h *RequestsHandler) dispatchAccessRequestDiscordAsync(req *db.AccessRequest, applicant *db.UserProfile) {
-	if h.discordSvc == nil || !h.discordSvc.BotConfigured() || req == nil {
+func DispatchAccessRequestDiscordAsync(pool *pgxpool.Pool, cfg *config.Config, discordSvc *discord.Service, req *db.AccessRequest, applicant *db.UserProfile) {
+	if discordSvc == nil || !discordSvc.BotConfigured() || req == nil {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 
-		guildID, chID := db.GetRequestChannel(ctx, h.pool, h.cfg.DiscordMainGuildID, h.cfg.DiscordClientsChannelID, req.RequestType)
+		guildID, chID := db.GetRequestChannel(ctx, pool, cfg.DiscordMainGuildID, cfg.DiscordClientsChannelID, req.RequestType)
 		if chID == "" {
 			return
 		}
-		pts, _ := db.GetUserPoints(ctx, h.pool, applicant.ID, false)
-		discID, _ := db.FindDiscordIDByUserID(ctx, h.pool, applicant.ID)
+		pts, _ := db.GetUserPoints(ctx, pool, applicant.ID, false)
+		discID, _ := db.FindDiscordIDByUserID(ctx, pool, applicant.ID)
 		embed := BuildAccessRequestEmbed(req, applicant, pts, discID)
-		msgID, err := h.discordSvc.SendChannelMessage(ctx, chID, embed, discord.RequestActionRow(req.ID))
+		msgID, err := discordSvc.SendChannelMessage(ctx, chID, embed, discord.RequestActionRow(req.ID))
 		if err == nil && msgID != "" {
-			_ = db.SetAccessRequestDiscordRef(ctx, h.pool, req.ID, guildID, chID, msgID)
+			_ = db.SetAccessRequestDiscordRef(ctx, pool, req.ID, guildID, chID, msgID)
 		}
 	}()
 }
@@ -330,6 +387,9 @@ func BuildAccessRequestEmbed(req *db.AccessRequest, applicant *db.UserProfile, p
 			discord.EmbedField{Name: "App Name / Slug", Value: fmt.Sprintf("%s (`%s`)", ptrOrDash(req.AppName), ptrOrDash(req.AppSlug)), Inline: true},
 			discord.EmbedField{Name: "Platform / RPM", Value: fmt.Sprintf("%s | `%d` RPM", ptrOrDash(req.AppPlatform), req.ExpectedRPM), Inline: true},
 		)
+		if req.DiscordServerID != nil && *req.DiscordServerID != "" {
+			fields = append(fields, discord.EmbedField{Name: "Discord Server ID", Value: fmt.Sprintf("`%s` (auto-setup on approve)", *req.DiscordServerID), Inline: true})
+		}
 		if req.AppWebsiteURL != nil && *req.AppWebsiteURL != "" {
 			fields = append(fields, discord.EmbedField{Name: "Website / Repo", Value: *req.AppWebsiteURL, Inline: false})
 		}
@@ -358,19 +418,38 @@ func BuildAccessRequestEmbed(req *db.AccessRequest, applicant *db.UserProfile, p
 	}
 }
 
-func ReviewAndNotifyAccessRequest(ctx context.Context, pool *pgxpool.Pool, discordSvc *discord.Service, notifier *notify.Service, reqID int64, actor *db.UserProfile, approve bool, notes string, editChannelMsg bool) (*db.AccessRequest, *db.Client, discord.Embed, error) {
+type ReviewOutcome struct {
+	Request      *db.AccessRequest
+	Client       *db.Client
+	Setup        *discord.GuildSetupResult
+	SetupWarning string
+	Embed        discord.Embed
+}
+
+func ReviewAndNotifyAccessRequest(ctx context.Context, pool *pgxpool.Pool, discordSvc *discord.Service, notifier *notify.Service, reqID int64, actor *db.UserProfile, approve bool, notes string, editChannelMsg bool) (*ReviewOutcome, error) {
 	var apiToken string
 	if approve {
 		tok, err := auth.GeneratePrefixedToken("cmt_", 24)
 		if err != nil {
-			return nil, nil, discord.Embed{}, err
+			return nil, err
 		}
 		apiToken = tok
 	}
 
 	updated, client, err := db.ReviewAccessRequest(ctx, pool, reqID, actor, approve, notes, apiToken)
 	if err != nil {
-		return nil, nil, discord.Embed{}, err
+		return nil, err
+	}
+
+	var setupRes *discord.GuildSetupResult
+	var setupWarn string
+	if approve && client != nil && updated.DiscordServerID != nil && *updated.DiscordServerID != "" && discordSvc != nil && discordSvc.BotConfigured() {
+		cid := client.ID
+		if res, serr := discordSvc.SetupServerForApp(ctx, *updated.DiscordServerID, client.Name, &cid); serr != nil {
+			setupWarn = serr.Error()
+		} else {
+			setupRes = res
+		}
 	}
 
 	applicant, _ := db.GetUserProfile(ctx, pool, updated.UserID)
@@ -391,6 +470,17 @@ func ReviewAndNotifyAccessRequest(ctx context.Context, pool *pgxpool.Pool, disco
 		reviewedEmbed.Title = "❌ REJECTED — " + reviewedEmbed.Title
 	}
 	reviewedEmbed.Footer = &discord.EmbedFooter{Text: fmt.Sprintf("Reviewed by %s (#%d)", actor.Username, actor.ID)}
+	if setupRes != nil {
+		reviewedEmbed.Fields = append(reviewedEmbed.Fields, discord.EmbedField{
+			Name:  "Discord Auto-Setup",
+			Value: fmt.Sprintf("Created `Commentum Mod` role + `<#%s>`, `<#%s>`, `<#%s>` in `%s`", setupRes.ActivityChannelID, setupRes.UpdatesChannelID, setupRes.ModChannelID, setupRes.GuildName),
+		})
+	} else if setupWarn != "" {
+		reviewedEmbed.Fields = append(reviewedEmbed.Fields, discord.EmbedField{
+			Name:  "Discord Auto-Setup Skipped",
+			Value: truncateStr(setupWarn, 300),
+		})
+	}
 	if strings.TrimSpace(notes) != "" {
 		reviewedEmbed.Fields = append(reviewedEmbed.Fields, discord.EmbedField{Name: "Review Notes", Value: strings.TrimSpace(notes), Inline: false})
 	}
@@ -407,7 +497,7 @@ func ReviewAndNotifyAccessRequest(ctx context.Context, pool *pgxpool.Pool, disco
 			evType = "access_request_approved"
 			title = "Request Approved"
 			if client != nil {
-				body = fmt.Sprintf("Your app '%s' was approved! Visit /v1/developer/apps or check your Discord DM for your X-Api-Token.", client.Name)
+				body = fmt.Sprintf("Your app '%s' was approved! Manage it on /v1/developer/apps or check your Discord DM for your X-Api-Token.", client.Name)
 			} else if updated.RequestedRole != nil {
 				body = fmt.Sprintf("Your request for role '%s' was approved by %s.", *updated.RequestedRole, actor.Username)
 			}
@@ -433,6 +523,11 @@ func ReviewAndNotifyAccessRequest(ctx context.Context, pool *pgxpool.Pool, disco
 		}
 		if approve && client != nil {
 			dm.Description = fmt.Sprintf("Your app **%s** (`%s`) is now active and you have been granted `app_owner`.\n\n**X-Api-Token:** ||`%s`||\nKeep this token private and pass it in the `X-Api-Token` header (`%d` RPM).", client.Name, client.Slug, client.APIToken, client.RateLimitRPM)
+			if setupRes != nil {
+				dm.Description += fmt.Sprintf("\n\n**Discord Auto-Setup Complete** in **%s**:\n• Role: `Commentum Mod`\n• Channels: <#%s>, <#%s>, <#%s>", setupRes.GuildName, setupRes.ActivityChannelID, setupRes.UpdatesChannelID, setupRes.ModChannelID)
+			} else if setupWarn != "" {
+				dm.Description += "\n\nRun `/setup` in your Discord server after inviting the bot (`Administrator`) to auto-create `Commentum Mod` and your 3 log channels."
+			}
 		} else if approve && updated.RequestedRole != nil {
 			dm.Description = fmt.Sprintf("Your role request has been approved! Your new role is **`%s`**.", *updated.RequestedRole)
 		} else {
@@ -448,7 +543,13 @@ func ReviewAndNotifyAccessRequest(ctx context.Context, pool *pgxpool.Pool, disco
 		}(discID, dm)
 	}
 
-	return updated, client, reviewedEmbed, nil
+	return &ReviewOutcome{
+		Request:      updated,
+		Client:       client,
+		Setup:        setupRes,
+		SetupWarning: setupWarn,
+		Embed:        reviewedEmbed,
+	}, nil
 }
 
 func ptrOrDash(s *string) string {

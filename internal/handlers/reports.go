@@ -99,8 +99,10 @@ func (h *ReportsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.notifier != nil || h.dan != nil {
+	var targetClientID int64
+	if h.notifier != nil || h.dan != nil || h.discordSvc != nil {
 		if target, err := db.GetCommentByID(r.Context(), h.pool, commentID, nil, false); err == nil {
+			targetClientID = target.ClientID
 			if h.notifier != nil && target.AuthorUserID() != user.ID {
 				uid := user.ID
 				cid := target.ID
@@ -131,7 +133,7 @@ func (h *ReportsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.discordSvc != nil {
-		h.discordSvc.DispatchAsync("report_filed", discord.Embed{
+		h.discordSvc.DispatchClientAsync("report_filed", targetClientID, discord.Embed{
 			Title:       "Report Filed",
 			Description: "Comment #" + strconv.FormatInt(commentID, 10) + " reported for `" + reason + "`",
 			Color:       0xFEE75C,

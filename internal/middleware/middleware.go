@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"commentum/internal/auth"
+	"commentum/internal/config"
 	"commentum/internal/db"
+	"commentum/internal/providers"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -210,6 +212,76 @@ func OptionalAuth(pool *pgxpool.Pool, jwtSecret []byte) func(http.Handler) http.
 				return
 			}
 			strict(next).ServeHTTP(w, r)
+		})
+	}
+}
+
+// AuthenticateTrackerToken verifies a raw tracker token (anilist/mal/simkl), syncs the unified user,
+// and silently stores the encrypted tracker token at rest.
+func AuthenticateTrackerToken(ctx context.Context, pool *pgxpool.Pool, verifier *providers.Verifier, cfg *config.Config, rawTracker, rawToken string) (*db.UserProfile, error) {
+	if verifier == nil {
+		return nil, providers.ErrInvalidProviderAuth
+	}
+	accounts, err := verifier.VerifyAll(ctx, []providers.TokenInput{{
+		Tracker:     strings.TrimSpace(rawTracker),
+		AccessToken: strings.TrimSpace(rawToken),
+	}})
+	if err != nil {
+		return nil, err
+	}
+	acct := accounts[0]
+	user, err := db.ResolveAndSyncUser(ctx, pool, accounts)
+	if err != nil {
+		return nil, err
+	}
+	if cfg != nil {
+		encKey := auth.DeriveEncryptionKey(cfg.EncryptionKey, cfg.JWTSecret)
+		if enc, err := auth.EncryptSecret(encKey, strings.TrimSpace(rawToken)); err == nil {
+			_ = db.SaveTrackerToken(ctx, pool, user.ID, acct.Provider, enc)
+		}
+	}
+	return user, nil
+}
+
+// RequireAuthOrTracker accepts either Authorization: Bearer <JWT> OR X-Tracker + X-Tracker-Token headers.
+func RequireAuthOrTracker(pool *pgxpool.Pool, verifier *providers.Verifier, cfg *config.Config) func(http.Handler) http.Handler {
+	strict := RequireAuth(pool, cfg.JWTSecret)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+				strict(next).ServeHTTP(w, r)
+				return
+			}
+			tracker := strings.TrimSpace(r.Header.Get("X-Tracker"))
+			tok := strings.TrimSpace(r.Header.Get("X-Tracker-Token"))
+			if tracker != "" && tok != "" {
+				user, err := AuthenticateTrackerToken(r.Context(), pool, verifier, cfg, tracker, tok)
+				if err != nil {
+					writeJSONError(w, http.StatusUnauthorized, err.Error())
+					return
+				}
+				ctx := context.WithValue(r.Context(), ctxUser, user)
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+			writeJSONError(w, http.StatusUnauthorized, "missing Bearer token or X-Tracker + X-Tracker-Token headers")
+		})
+	}
+}
+
+// OptionalAuthOrTracker authenticates via Bearer JWT or X-Tracker/X-Tracker-Token headers when present,
+// allowing form endpoints to inspect body tracker tokens if headers were omitted.
+func OptionalAuthOrTracker(pool *pgxpool.Pool, verifier *providers.Verifier, cfg *config.Config) func(http.Handler) http.Handler {
+	authOrTracker := RequireAuthOrTracker(pool, verifier, cfg)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hasBearer := strings.TrimSpace(r.Header.Get("Authorization")) != ""
+			hasTrackerHdr := strings.TrimSpace(r.Header.Get("X-Tracker")) != "" && strings.TrimSpace(r.Header.Get("X-Tracker-Token")) != ""
+			if !hasBearer && !hasTrackerHdr {
+				next.ServeHTTP(w, r)
+				return
+			}
+			authOrTracker(next).ServeHTTP(w, r)
 		})
 	}
 }

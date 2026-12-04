@@ -54,6 +54,8 @@ func main() {
 	requireClient := middleware.RequireClient(pool, rateLimiter, defaultClient.APIToken)
 	requireAuth := middleware.RequireAuth(pool, cfg.JWTSecret)
 	optionalAuth := middleware.OptionalAuth(pool, cfg.JWTSecret)
+	requireAuthOrTracker := middleware.RequireAuthOrTracker(pool, verifier, cfg)
+	optionalAuthOrTracker := middleware.OptionalAuthOrTracker(pool, verifier, cfg)
 	requireMod := middleware.RequireMinRole("moderator")
 	requireAdmin := middleware.RequireMinRole("admin")
 	requireSuperAdmin := middleware.RequireMinRole("super_admin")
@@ -78,7 +80,7 @@ func main() {
 	notifsH := handlers.NewNotificationsHandler(pool)
 	annH := handlers.NewAnnouncementsHandler(pool, notifier, discordSvc)
 	clientsH := handlers.NewClientsHandler(pool, verifier, cfg.JWTSecret)
-	reqH := handlers.NewRequestsHandler(pool, cfg, discordSvc, notifier)
+	reqH := handlers.NewRequestsHandler(pool, cfg, verifier, discordSvc, notifier)
 	opsH := handlers.NewOpsHandler(pool, settings, cfg, danSvc)
 
 	mux := http.NewServeMux()
@@ -197,17 +199,17 @@ func main() {
 	mux.Handle("POST /v1/announcements/{id}/archive", chain(annH.Archive, requireClient, requireAuth))
 	mux.Handle("GET /v1/announcements/{id}/analytics", chain(annH.Analytics, requireClient, requireAuth))
 
-	// Access Requests (App X-Api-Token & Role Access) + Approved Developer App Management
-	mux.Handle("POST /v1/requests/app", chain(reqH.SubmitApp, requireClient, requireAuth))
-	mux.Handle("POST /v1/requests/role", chain(reqH.SubmitRole, requireClient, requireAuth))
-	mux.Handle("GET /v1/requests/me", chain(reqH.ListMine, requireClient, requireAuth))
-	mux.Handle("GET /v1/developer/apps", chain(clientsH.List, requireClient, requireAuth))
-	mux.Handle("PATCH /v1/developer/apps/{id}", chain(clientsH.Update, requireClient, requireAuth))
-	mux.Handle("POST /v1/developer/apps/{id}/rotate-token", chain(clientsH.RotateAPIToken, requireClient, requireAuth))
+	// Access Requests (accepts Bearer JWT, X-Tracker/X-Tracker-Token headers, or tracker+access_token in form body) + Dev Apps
+	mux.Handle("POST /v1/requests/app", chain(reqH.SubmitApp, requireClient, optionalAuthOrTracker))
+	mux.Handle("POST /v1/requests/role", chain(reqH.SubmitRole, requireClient, optionalAuthOrTracker))
+	mux.Handle("GET /v1/requests/me", chain(reqH.ListMine, requireClient, requireAuthOrTracker))
+	mux.Handle("GET /v1/developer/apps", chain(clientsH.List, requireClient, requireAuthOrTracker))
+	mux.Handle("PATCH /v1/developer/apps/{id}", chain(clientsH.Update, requireClient, requireAuthOrTracker))
+	mux.Handle("POST /v1/developer/apps/{id}/rotate-token", chain(clientsH.RotateAPIToken, requireClient, requireAuthOrTracker))
 
 	// Discord Bot & Channel Integration (disabled unless DISCORD_ENABLED=true and keys configured)
 	if cfg.DiscordEnabled {
-		discordH := handlers.NewDiscordHandler(pool, settings, discordSvc, notifier)
+		discordH := handlers.NewDiscordHandler(pool, settings, cfg, verifier, discordSvc, notifier)
 		mux.HandleFunc("POST /v1/discord/interactions", discordH.Interactions)
 		mux.Handle("POST /v1/discord/sync-commands", chain(discordH.SyncCommands, requireClient, requireAuth, requireSuperAdmin))
 	}

@@ -15,6 +15,7 @@ type DiscordServerConfig struct {
 	GuildID               string    `json:"guild_id"`
 	GuildName             *string   `json:"guild_name,omitempty"`
 	ClientID              *int64    `json:"client_id,omitempty"`
+	ModRoleID             *string   `json:"mod_role_id,omitempty"`
 	UserActivityChannelID *string   `json:"user_activity_channel_id,omitempty"`
 	UpdatesChannelID      *string   `json:"updates_channel_id,omitempty"`
 	ModerationChannelID   *string   `json:"moderation_channel_id,omitempty"`
@@ -79,7 +80,7 @@ func FindDiscordIDByUserID(ctx context.Context, pool *pgxpool.Pool, userID int64
 func ListEnabledDiscordServers(ctx context.Context, pool *pgxpool.Pool) ([]DiscordServerConfig, error) {
 	rows, err := pool.Query(
 		ctx,
-		`SELECT guild_id, guild_name, client_id, user_activity_channel_id, updates_channel_id,
+		`SELECT guild_id, guild_name, client_id, mod_role_id, user_activity_channel_id, updates_channel_id,
 		        moderation_channel_id, clients_channel_id, role_requests_channel_id, enabled, notification_types, updated_at
 		 FROM discord_server_configs
 		 WHERE enabled = TRUE`,
@@ -93,7 +94,7 @@ func ListEnabledDiscordServers(ctx context.Context, pool *pgxpool.Pool) ([]Disco
 	for rows.Next() {
 		var s DiscordServerConfig
 		if err := rows.Scan(
-			&s.GuildID, &s.GuildName, &s.ClientID,
+			&s.GuildID, &s.GuildName, &s.ClientID, &s.ModRoleID,
 			&s.UserActivityChannelID, &s.UpdatesChannelID, &s.ModerationChannelID,
 			&s.ClientsChannelID, &s.RoleRequestsChannelID,
 			&s.Enabled, &s.NotificationTypes, &s.UpdatedAt,
@@ -103,6 +104,30 @@ func ListEnabledDiscordServers(ctx context.Context, pool *pgxpool.Pool) ([]Disco
 		list = append(list, s)
 	}
 	return list, rows.Err()
+}
+
+func GetDiscordServerByGuildID(ctx context.Context, pool *pgxpool.Pool, guildID string) (*DiscordServerConfig, error) {
+	var s DiscordServerConfig
+	err := pool.QueryRow(
+		ctx,
+		`SELECT guild_id, guild_name, client_id, mod_role_id, user_activity_channel_id, updates_channel_id,
+		        moderation_channel_id, clients_channel_id, role_requests_channel_id, enabled, notification_types, updated_at
+		 FROM discord_server_configs
+		 WHERE guild_id = $1`,
+		guildID,
+	).Scan(
+		&s.GuildID, &s.GuildName, &s.ClientID, &s.ModRoleID,
+		&s.UserActivityChannelID, &s.UpdatesChannelID, &s.ModerationChannelID,
+		&s.ClientsChannelID, &s.RoleRequestsChannelID,
+		&s.Enabled, &s.NotificationTypes, &s.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &s, nil
 }
 
 // GetRequestChannel returns the main guild ID and target Discord channel ID for app or role requests.
@@ -141,11 +166,42 @@ func UpsertDiscordServerConfig(ctx context.Context, pool *pgxpool.Pool, guildID,
 		     role_requests_channel_id = COALESCE($7, discord_server_configs.role_requests_channel_id),
 		     enabled                  = COALESCE($8, discord_server_configs.enabled),
 		     notification_types       = COALESCE($9, discord_server_configs.notification_types)
-		 RETURNING guild_id, guild_name, client_id, user_activity_channel_id, updates_channel_id,
+		 RETURNING guild_id, guild_name, client_id, mod_role_id, user_activity_channel_id, updates_channel_id,
 		           moderation_channel_id, clients_channel_id, role_requests_channel_id, enabled, notification_types, updated_at`,
 		guildID, guildName, activityCh, updatesCh, modCh, clientsCh, roleReqCh, enabled, types,
 	).Scan(
-		&s.GuildID, &s.GuildName, &s.ClientID,
+		&s.GuildID, &s.GuildName, &s.ClientID, &s.ModRoleID,
+		&s.UserActivityChannelID, &s.UpdatesChannelID, &s.ModerationChannelID,
+		&s.ClientsChannelID, &s.RoleRequestsChannelID,
+		&s.Enabled, &s.NotificationTypes, &s.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// SaveDiscordGuildAppSetup binds a Discord server to an approved app client_id, its auto-created Commentum Mod role, and 3 log channels.
+func SaveDiscordGuildAppSetup(ctx context.Context, pool *pgxpool.Pool, guildID, guildName string, clientID *int64, modRoleID, activityCh, updatesCh, modCh string) (*DiscordServerConfig, error) {
+	var s DiscordServerConfig
+	err := pool.QueryRow(
+		ctx,
+		`INSERT INTO discord_server_configs
+		 (guild_id, guild_name, client_id, mod_role_id, user_activity_channel_id, updates_channel_id, moderation_channel_id, enabled)
+		 VALUES ($1, NULLIF($2, ''), $3, NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), TRUE)
+		 ON CONFLICT (guild_id) DO UPDATE
+		 SET guild_name               = COALESCE(NULLIF($2, ''), discord_server_configs.guild_name),
+		     client_id                = COALESCE($3, discord_server_configs.client_id),
+		     mod_role_id              = COALESCE(NULLIF($4, ''), discord_server_configs.mod_role_id),
+		     user_activity_channel_id = COALESCE(NULLIF($5, ''), discord_server_configs.user_activity_channel_id),
+		     updates_channel_id       = COALESCE(NULLIF($6, ''), discord_server_configs.updates_channel_id),
+		     moderation_channel_id    = COALESCE(NULLIF($7, ''), discord_server_configs.moderation_channel_id),
+		     enabled                  = TRUE
+		 RETURNING guild_id, guild_name, client_id, mod_role_id, user_activity_channel_id, updates_channel_id,
+		           moderation_channel_id, clients_channel_id, role_requests_channel_id, enabled, notification_types, updated_at`,
+		guildID, guildName, clientID, modRoleID, activityCh, updatesCh, modCh,
+	).Scan(
+		&s.GuildID, &s.GuildName, &s.ClientID, &s.ModRoleID,
 		&s.UserActivityChannelID, &s.UpdatesChannelID, &s.ModerationChannelID,
 		&s.ClientsChannelID, &s.RoleRequestsChannelID,
 		&s.Enabled, &s.NotificationTypes, &s.UpdatedAt,

@@ -506,9 +506,13 @@ func GetCommentEdits(ctx context.Context, pool *pgxpool.Pool, commentID int64) (
 }
 
 func DeleteComment(ctx context.Context, pool *pgxpool.Pool, commentID int64, actor *UserProfile, reason string) (*Comment, error) {
-	var authorID int64
+	return DeleteCommentScoped(ctx, pool, commentID, actor, nil, reason)
+}
+
+func DeleteCommentScoped(ctx context.Context, pool *pgxpool.Pool, commentID int64, actor *UserProfile, scopedClientID *int64, reason string) (*Comment, error) {
+	var authorID, commentClientID int64
 	var deletedAt *time.Time
-	err := pool.QueryRow(ctx, `SELECT user_id, deleted_at FROM comments WHERE id = $1`, commentID).Scan(&authorID, &deletedAt)
+	err := pool.QueryRow(ctx, `SELECT user_id, client_id, deleted_at FROM comments WHERE id = $1`, commentID).Scan(&authorID, &commentClientID, &deletedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrCommentNotFound
@@ -520,7 +524,8 @@ func DeleteComment(ctx context.Context, pool *pgxpool.Pool, commentID int64, act
 	}
 
 	isOwner := authorID == actor.ID
-	if !isOwner && !IsStaffRole(actor.Role) {
+	isScopedMod := scopedClientID != nil && *scopedClientID > 0 && commentClientID == *scopedClientID
+	if !isOwner && !IsStaffRole(actor.Role) && !isScopedMod {
 		return nil, ErrForbidden
 	}
 

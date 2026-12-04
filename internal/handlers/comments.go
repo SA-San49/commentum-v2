@@ -153,7 +153,7 @@ func (h *CommentsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		h.dispatchCommentNotifications(user, client.ID, comment)
 	}
 	if h.discordSvc != nil {
-		h.discordSvc.DispatchAsync("comment_created", discord.Embed{
+		h.discordSvc.DispatchClientAsync("comment_created", client.ID, discord.Embed{
 			Title:       "New Comment",
 			Description: notify.Preview(comment.Content, 300),
 			Color:       0x57F287,
@@ -348,7 +348,7 @@ func (h *CommentsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.discordSvc != nil {
-		h.discordSvc.DispatchAsync("comment_deleted", discord.Embed{
+		h.discordSvc.DispatchClientAsync("comment_deleted", deleted.ClientID, discord.Embed{
 			Title:       "Comment Deleted",
 			Description: "Comment #" + strconv.FormatInt(deleted.ID, 10) + " deleted by " + user.Username,
 			Color:       0xED4245,

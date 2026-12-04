@@ -83,7 +83,7 @@ func (h *ModerationHandler) setPinned(w http.ResponseWriter, r *http.Request, pi
 		if !pinned {
 			ev = "comment_unpinned"
 		}
-		h.discordSvc.DispatchAsync(ev, discord.Embed{
+		h.discordSvc.DispatchClientAsync(ev, updated.ClientID, discord.Embed{
 			Title:       ev,
 			Description: "Comment #" + strconv.FormatInt(updated.ID, 10) + " updated by " + user.Username,
 			Color:       0x5865F2,
@@ -140,7 +140,7 @@ func (h *ModerationHandler) setLocked(w http.ResponseWriter, r *http.Request, lo
 		if !locked {
 			ev = "comment_unlocked"
 		}
-		h.discordSvc.DispatchAsync(ev, discord.Embed{
+		h.discordSvc.DispatchClientAsync(ev, updated.ClientID, discord.Embed{
 			Title:       ev,
 			Description: "Comment #" + strconv.FormatInt(updated.ID, 10) + " updated by " + user.Username,
 			Color:       0x5865F2,

@@ -397,7 +397,11 @@ func (h *AnnouncementsHandler) Analytics(w http.ResponseWriter, r *http.Request)
 
 func (h *AnnouncementsHandler) broadcastAnnouncement(actorID int64, actorName string, ann *db.Announcement) {
 	if h.discordSvc != nil {
-		h.discordSvc.DispatchAsync("announcement_published", discord.Embed{
+		var cid int64
+		if ann.ClientID != nil {
+			cid = *ann.ClientID
+		}
+		h.discordSvc.DispatchClientAsync("announcement_published", cid, discord.Embed{
 			Title:       ann.Title,
 			Description: ann.ShortDescription,
 			Color:       0x5865F2,

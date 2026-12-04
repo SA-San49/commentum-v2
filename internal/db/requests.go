@@ -37,6 +37,7 @@ type AccessRequest struct {
 	Reason           string     `json:"reason"`
 	Experience       *string    `json:"experience,omitempty"`
 	Contact          *string    `json:"contact,omitempty"`
+	DiscordServerID  *string    `json:"discord_server_id,omitempty"`
 	CreatedClientID  *int64     `json:"created_client_id,omitempty"`
 	ReviewedBy       *int64     `json:"reviewed_by,omitempty"`
 	ReviewerName     *string    `json:"reviewer_username,omitempty"`
@@ -60,9 +61,10 @@ type CreateAccessRequestParams struct {
 	AppPlatform    string
 	ExpectedRPM    int
 	RequestedRole  string
-	Reason         string
-	Experience     string
-	Contact        string
+	Reason          string
+	Experience      string
+	Contact         string
+	DiscordServerID string
 }
 
 func CanReviewAccessRequest(actorRole, reqType, requestedRole string) bool {
@@ -106,15 +108,15 @@ func CreateAccessRequest(ctx context.Context, pool *pgxpool.Pool, p CreateAccess
 		ctx,
 		`INSERT INTO access_requests (
 			user_id, request_type, app_name, app_slug, app_description, app_website_url, app_platform, expected_rpm,
-			requested_role, reason, experience, contact
+			requested_role, reason, experience, contact, discord_server_id
 		)
 		VALUES (
 			$1, $2, NULLIF($3, ''), NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), $8,
-			NULLIF($9, ''), $10, NULLIF($11, ''), NULLIF($12, '')
+			NULLIF($9, ''), $10, NULLIF($11, ''), NULLIF($12, ''), NULLIF($13, '')
 		)
 		RETURNING id`,
 		p.UserID, p.RequestType, p.AppName, p.AppSlug, p.AppDescription, p.AppWebsiteURL, p.AppPlatform, p.ExpectedRPM,
-		p.RequestedRole, strings.TrimSpace(p.Reason), strings.TrimSpace(p.Experience), strings.TrimSpace(p.Contact),
+		p.RequestedRole, strings.TrimSpace(p.Reason), strings.TrimSpace(p.Experience), strings.TrimSpace(p.Contact), strings.TrimSpace(p.DiscordServerID),
 	).Scan(&id)
 	if err != nil {
 		if IsUniqueViolation(err) {
@@ -142,7 +144,7 @@ const accessRequestSelectCols = `
 	ar.id, ar.user_id, u.username, u.avatar_url, u.role,
 	ar.request_type, ar.status,
 	ar.app_name, ar.app_slug, ar.app_description, ar.app_website_url, ar.app_platform, ar.expected_rpm,
-	ar.requested_role, ar.reason, ar.experience, ar.contact,
+	ar.requested_role, ar.reason, ar.experience, ar.contact, ar.discord_server_id,
 	ar.created_client_id, ar.reviewed_by, rev.username, ar.reviewed_at, ar.review_notes,
 	ar.discord_guild_id, ar.discord_channel_id, ar.discord_message_id,
 	ar.created_at, ar.updated_at
@@ -154,7 +156,7 @@ func scanAccessRequest(row pgx.Row) (*AccessRequest, error) {
 		&r.ID, &r.UserID, &r.Username, &r.AvatarURL, &r.UserRole,
 		&r.RequestType, &r.Status,
 		&r.AppName, &r.AppSlug, &r.AppDescription, &r.AppWebsiteURL, &r.AppPlatform, &r.ExpectedRPM,
-		&r.RequestedRole, &r.Reason, &r.Experience, &r.Contact,
+		&r.RequestedRole, &r.Reason, &r.Experience, &r.Contact, &r.DiscordServerID,
 		&r.CreatedClientID, &r.ReviewedBy, &r.ReviewerName, &r.ReviewedAt, &r.ReviewNotes,
 		&r.DiscordGuildID, &r.DiscordChannelID, &r.DiscordMessageID,
 		&r.CreatedAt, &r.UpdatedAt,
