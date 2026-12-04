@@ -78,11 +78,22 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.dan != nil {
-		for _, in := range inputs {
-			if norm, ok := providers.NormalizeProvider(in.Provider); ok && norm == "anilist" && strings.TrimSpace(in.AccessToken) != "" {
-				h.dan.AuthenticateAsync(user.ID, strings.TrimSpace(in.AccessToken))
-				break
+	encKey := auth.DeriveEncryptionKey(h.cfg.EncryptionKey, h.cfg.JWTSecret)
+	for _, in := range inputs {
+		rawTok := strings.TrimSpace(in.AccessToken)
+		if rawTok == "" {
+			continue
+		}
+		rawTracker := in.Tracker
+		if strings.TrimSpace(rawTracker) == "" {
+			rawTracker = in.Provider
+		}
+		if norm, ok := providers.NormalizeProvider(rawTracker); ok {
+			if enc, err := auth.EncryptSecret(encKey, rawTok); err == nil {
+				_ = db.SaveTrackerToken(r.Context(), h.pool, user.ID, norm, enc)
+			}
+			if h.dan != nil && norm == "anilist" {
+				h.dan.AuthenticateAsync(user.ID, rawTok)
 			}
 		}
 	}
@@ -112,7 +123,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	newRefresh, err := auth.GeneratePrefixedToken("cmtr_", 32)
+	newRefresh, err := auth.GenerateShortToken("cmtr_", 24)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate refresh token")
 		return
@@ -139,12 +150,10 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now()
 	jwtToken, err := auth.SignJWT(h.cfg.JWTSecret, auth.Claims{
-		UserID:    user.ID,
-		ClientID:  client.ID,
-		SessionID: session.ID,
-		Role:      user.Role,
-		IssuedAt:  now.Unix(),
-		ExpiresAt: now.Add(h.cfg.JWTTTL).Unix(),
+		UserID:     user.ID,
+		ClientID:   client.ID,
+		SessionNum: session.SessionNum,
+		ExpiresAt:  now.Add(h.cfg.JWTTTL).Unix(),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to sign token")
@@ -167,8 +176,8 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	if claims.SessionID != "" {
-		if err := db.RevokeSession(r.Context(), h.pool, claims.SessionID, claims.UserID); err != nil {
+	if claims.SessionNum > 0 {
+		if err := db.RevokeSessionByNum(r.Context(), h.pool, claims.SessionNum, claims.UserID); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to revoke session")
 			return
 		}
@@ -234,8 +243,14 @@ func (h *AuthHandler) Link(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.dan != nil && verified.Provider == "anilist" && strings.TrimSpace(req.AccessToken) != "" {
-		h.dan.AuthenticateAsync(user.ID, strings.TrimSpace(req.AccessToken))
+	if rawTok := strings.TrimSpace(req.AccessToken); rawTok != "" {
+		encKey := auth.DeriveEncryptionKey(h.cfg.EncryptionKey, h.cfg.JWTSecret)
+		if enc, err := auth.EncryptSecret(encKey, rawTok); err == nil {
+			_ = db.SaveTrackerToken(r.Context(), h.pool, user.ID, verified.Provider, enc)
+		}
+		if h.dan != nil && verified.Provider == "anilist" {
+			h.dan.AuthenticateAsync(user.ID, rawTok)
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -281,7 +296,7 @@ func (h *AuthHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHandler) issueSessionResponse(w http.ResponseWriter, r *http.Request, user *db.UserProfile, clientID int64) {
-	rawRefresh, err := auth.GeneratePrefixedToken("cmtr_", 32)
+	rawRefresh, err := auth.GenerateShortToken("cmtr_", 24)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate refresh token")
 		return
@@ -302,12 +317,10 @@ func (h *AuthHandler) issueSessionResponse(w http.ResponseWriter, r *http.Reques
 	}
 
 	jwtToken, err := auth.SignJWT(h.cfg.JWTSecret, auth.Claims{
-		UserID:    user.ID,
-		ClientID:  clientID,
-		SessionID: session.ID,
-		Role:      user.Role,
-		IssuedAt:  now.Unix(),
-		ExpiresAt: now.Add(h.cfg.JWTTTL).Unix(),
+		UserID:     user.ID,
+		ClientID:   clientID,
+		SessionNum: session.SessionNum,
+		ExpiresAt:  now.Add(h.cfg.JWTTTL).Unix(),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to sign token")

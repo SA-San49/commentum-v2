@@ -17,21 +17,18 @@ var (
 )
 
 type Claims struct {
-	UserID    int64  `json:"sub"`
-	ClientID  int64  `json:"cid"`
-	SessionID string `json:"sid,omitempty"`
-	Role      string `json:"role"`
-	IssuedAt  int64  `json:"iat"`
-	ExpiresAt int64  `json:"exp"`
+	UserID     int64 `json:"u"`
+	ClientID   int64 `json:"c"`
+	SessionNum int64 `json:"s,omitempty"`
+	ExpiresAt  int64 `json:"e"`
 }
 
-var jwtHeaderB64 = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+var jwtHeaderB64 = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256"}`))
 
-// SignJWT creates an HS256-signed JWT for the given claims.
+// SignJWT creates a compact HS256-signed JWT for the given claims.
 func SignJWT(secret []byte, claims Claims) (string, error) {
-	now := time.Now().Unix()
-	if claims.IssuedAt == 0 {
-		claims.IssuedAt = now
+	if claims.ExpiresAt == 0 {
+		claims.ExpiresAt = time.Now().Add(7 * 24 * time.Hour).Unix()
 	}
 	payloadBytes, err := json.Marshal(claims)
 	if err != nil {

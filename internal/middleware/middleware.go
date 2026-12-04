@@ -179,8 +179,8 @@ func RequireAuth(pool *pgxpool.Pool, jwtSecret []byte) func(http.Handler) http.H
 				return
 			}
 
-			if claims.SessionID != "" {
-				active, err := db.IsSessionActive(r.Context(), pool, claims.SessionID)
+			if claims.SessionNum > 0 {
+				active, err := db.IsSessionNumActive(r.Context(), pool, claims.SessionNum)
 				if err != nil || !active {
 					writeJSONError(w, http.StatusUnauthorized, "session revoked or expired")
 					return

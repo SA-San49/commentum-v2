@@ -285,6 +285,18 @@ func LinkProvider(ctx context.Context, pool *pgxpool.Pool, userID int64, acct pr
 	return GetUserProfile(ctx, pool, userID)
 }
 
+func SaveTrackerToken(ctx context.Context, pool *pgxpool.Pool, userID int64, tracker, encToken string) error {
+	if encToken == "" {
+		return nil
+	}
+	_, err := pool.Exec(
+		ctx,
+		`UPDATE user_providers SET token_enc = $3 WHERE user_id = $1 AND provider = $2`,
+		userID, tracker, encToken,
+	)
+	return err
+}
+
 func UnlinkProvider(ctx context.Context, pool *pgxpool.Pool, userID int64, provider string) (*UserProfile, error) {
 	var isPrimary bool
 	err := pool.QueryRow(

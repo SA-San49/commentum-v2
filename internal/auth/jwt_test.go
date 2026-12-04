@@ -9,22 +9,23 @@ func TestJWTSignAndVerify(t *testing.T) {
 	secret := []byte("super-secret-test-key-12345")
 	now := time.Now()
 	tok, err := SignJWT(secret, Claims{
-		UserID:    42,
-		ClientID:  7,
-		SessionID: "sess-1",
-		Role:      "moderator",
-		IssuedAt:  now.Unix(),
-		ExpiresAt: now.Add(time.Hour).Unix(),
+		UserID:     42,
+		ClientID:   7,
+		SessionNum: 99,
+		ExpiresAt:  now.Add(7 * 24 * time.Hour).Unix(),
 	})
 	if err != nil {
 		t.Fatalf("SignJWT failed: %v", err)
+	}
+	if len(tok) >= 130 {
+		t.Fatalf("expected compact JWT (<130 chars), got %d chars (%s)", len(tok), tok)
 	}
 
 	claims, err := VerifyJWT(secret, tok)
 	if err != nil {
 		t.Fatalf("VerifyJWT failed: %v", err)
 	}
-	if claims.UserID != 42 || claims.ClientID != 7 || claims.Role != "moderator" {
+	if claims.UserID != 42 || claims.ClientID != 7 || claims.SessionNum != 99 {
 		t.Fatalf("unexpected claims: %+v", claims)
 	}
 
@@ -53,5 +54,15 @@ func TestTokenHashVerification(t *testing.T) {
 	}
 	if VerifyHash(raw+"x", h) {
 		t.Fatal("expected VerifyHash to reject modified token")
+	}
+
+	key := DeriveEncryptionKey(nil, []byte("jwt-secret"))
+	enc, err := EncryptSecret(key, "secret-token-value")
+	if err != nil {
+		t.Fatalf("EncryptSecret failed: %v", err)
+	}
+	dec, err := DecryptSecret(key, enc)
+	if err != nil || dec != "secret-token-value" {
+		t.Fatalf("DecryptSecret failed: %v %q", err, dec)
 	}
 }

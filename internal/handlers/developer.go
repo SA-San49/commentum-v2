@@ -181,12 +181,10 @@ func (h *DeveloperHandler) finishDeveloperLogin(w http.ResponseWriter, r *http.R
 	}
 
 	jwtToken, err := auth.SignJWT(h.cfg.JWTSecret, auth.Claims{
-		UserID:    user.ID,
-		ClientID:  clientID,
-		SessionID: session.ID,
-		Role:      user.Role,
-		IssuedAt:  now.Unix(),
-		ExpiresAt: now.Add(h.cfg.JWTTTL).Unix(),
+		UserID:     user.ID,
+		ClientID:   clientID,
+		SessionNum: session.SessionNum,
+		ExpiresAt:  now.Add(h.cfg.JWTTTL).Unix(),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to sign token")
@@ -248,12 +246,10 @@ func (h *DeveloperHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now()
 	jwtToken, err := auth.SignJWT(h.cfg.JWTSecret, auth.Claims{
-		UserID:    user.ID,
-		ClientID:  portalClientID,
-		SessionID: session.ID,
-		Role:      user.Role,
-		IssuedAt:  now.Unix(),
-		ExpiresAt: now.Add(h.cfg.JWTTTL).Unix(),
+		UserID:     user.ID,
+		ClientID:   portalClientID,
+		SessionNum: session.SessionNum,
+		ExpiresAt:  now.Add(h.cfg.JWTTTL).Unix(),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to sign token")

@@ -11,6 +11,7 @@ type Config struct {
 	Port                string
 	DatabaseURL         string
 	JWTSecret           []byte
+	EncryptionKey       []byte
 	JWTTTL              time.Duration
 	RefreshTTL          time.Duration
 	AniListClientID     string
@@ -47,13 +48,14 @@ func Load() (*Config, error) {
 		return nil, errors.New("JWT_SECRET must be at least 16 characters")
 	}
 
-	jwtMinutes := getenvInt("JWT_TTL_MINUTES", 60)
+	jwtMinutes := getenvInt("JWT_TTL_MINUTES", 10080)
 	refreshDays := getenvInt("REFRESH_TTL_DAYS", 30)
 
 	return &Config{
 		Port:                port,
 		DatabaseURL:         dbURL,
 		JWTSecret:           []byte(jwtSecret),
+		EncryptionKey:       []byte(os.Getenv("ENCRYPTION_MASTER_KEY")),
 		JWTTTL:              time.Duration(jwtMinutes) * time.Minute,
 		RefreshTTL:          time.Duration(refreshDays) * 24 * time.Hour,
 		AniListClientID:     firstNonEmpty(os.Getenv("ANILIST_CLIENT_ID"), os.Getenv("AL_CLIENT_ID")),

@@ -14,10 +14,11 @@ var (
 )
 
 type Session struct {
-	ID        string
-	UserID    int64
-	ClientID  int64
-	ExpiresAt time.Time
+	ID         string
+	SessionNum int64
+	UserID     int64
+	ClientID   int64
+	ExpiresAt  time.Time
 }
 
 func CreateSession(ctx context.Context, pool *pgxpool.Pool, userID, clientID int64, refreshHash string, expiresAt time.Time) (*Session, error) {
@@ -26,9 +27,9 @@ func CreateSession(ctx context.Context, pool *pgxpool.Pool, userID, clientID int
 		ctx,
 		`INSERT INTO user_sessions (user_id, client_id, refresh_token_hash, expires_at, last_used_at)
 		 VALUES ($1, $2, $3, $4, NOW())
-		 RETURNING id::text, user_id, client_id, expires_at`,
+		 RETURNING id::text, session_num, user_id, client_id, expires_at`,
 		userID, clientID, refreshHash, expiresAt,
-	).Scan(&s.ID, &s.UserID, &s.ClientID, &s.ExpiresAt)
+	).Scan(&s.ID, &s.SessionNum, &s.UserID, &s.ClientID, &s.ExpiresAt)
 	if err != nil {
 		return nil, err
 	}
@@ -47,9 +48,9 @@ func RotateSession(ctx context.Context, pool *pgxpool.Pool, clientID int64, oldH
 		   AND client_id = $2
 		   AND revoked_at IS NULL
 		   AND expires_at > NOW()
-		 RETURNING id::text, user_id, client_id, expires_at`,
+		 RETURNING id::text, session_num, user_id, client_id, expires_at`,
 		oldHash, clientID, newHash, newExpiresAt,
-	).Scan(&s.ID, &s.UserID, &s.ClientID, &s.ExpiresAt)
+	).Scan(&s.ID, &s.SessionNum, &s.UserID, &s.ClientID, &s.ExpiresAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrSessionInvalid
@@ -59,17 +60,17 @@ func RotateSession(ctx context.Context, pool *pgxpool.Pool, clientID int64, oldH
 	return &s, nil
 }
 
-func RevokeSession(ctx context.Context, pool *pgxpool.Pool, sessionID string, userID int64) error {
+func RevokeSessionByNum(ctx context.Context, pool *pgxpool.Pool, sessionNum, userID int64) error {
 	_, err := pool.Exec(
 		ctx,
-		`UPDATE user_sessions SET revoked_at = NOW() WHERE id = $1::uuid AND user_id = $2 AND revoked_at IS NULL`,
-		sessionID, userID,
+		`UPDATE user_sessions SET revoked_at = NOW() WHERE session_num = $1 AND user_id = $2 AND revoked_at IS NULL`,
+		sessionNum, userID,
 	)
 	return err
 }
 
-func IsSessionActive(ctx context.Context, pool *pgxpool.Pool, sessionID string) (bool, error) {
-	if sessionID == "" {
+func IsSessionNumActive(ctx context.Context, pool *pgxpool.Pool, sessionNum int64) (bool, error) {
+	if sessionNum <= 0 {
 		return true, nil
 	}
 	var active bool
@@ -77,9 +78,9 @@ func IsSessionActive(ctx context.Context, pool *pgxpool.Pool, sessionID string) 
 		ctx,
 		`SELECT EXISTS(
 			SELECT 1 FROM user_sessions
-			WHERE id = $1::uuid AND revoked_at IS NULL AND expires_at > NOW()
+			WHERE session_num = $1 AND revoked_at IS NULL AND expires_at > NOW()
 		)`,
-		sessionID,
+		sessionNum,
 	).Scan(&active)
 	return active, err
 }

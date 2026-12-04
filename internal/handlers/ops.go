@@ -435,7 +435,9 @@ func (h *OpsHandler) authorizeBackup(r *http.Request) bool {
 	if raw := r.Header.Get("Authorization"); strings.HasPrefix(raw, "Bearer ") {
 		tok := strings.TrimSpace(strings.TrimPrefix(raw, "Bearer "))
 		if claims, err := auth.VerifyJWT(h.cfg.JWTSecret, tok); err == nil {
-			return db.RoleRank(claims.Role) >= db.RoleRank("super_admin")
+			if u, uerr := db.GetUserProfile(r.Context(), h.pool, claims.UserID); uerr == nil {
+				return db.RoleRank(u.Role) >= db.RoleRank("super_admin")
+			}
 		}
 	}
 	return false
