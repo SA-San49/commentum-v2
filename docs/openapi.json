@@ -959,7 +959,7 @@
     "/v1/customizations": {
       "get": {
         "tags": ["Customizations"],
-        "summary": "List active customizations catalog items",
+        "summary": "List active customizations catalog items (includes unlocked_ids and watchlist_ids when authenticated)",
         "parameters": [
           { "name": "type", "in": "query", "schema": { "type": "string" } },
           { "name": "category", "in": "query", "schema": { "type": "string" } },
@@ -968,6 +968,60 @@
           { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 100 } }
         ],
         "responses": { "200": { "description": "Catalog items" } }
+      }
+    },
+    "/v1/customizations/library": {
+      "get": {
+        "tags": ["Customizations"],
+        "summary": "Get signed-in user's equipped customizations, unlocked IDs, watchlist IDs, and counts by type",
+        "security": [{ "BearerAuth": [] }],
+        "responses": { "200": { "description": "User customization library summary" } }
+      }
+    },
+    "/v1/customizations/owned": {
+      "get": {
+        "tags": ["Customizations"],
+        "summary": "List customizations already unlocked/bought by the signed-in user, filterable by type",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "type", "in": "query", "schema": { "type": "string" } },
+          { "name": "category", "in": "query", "schema": { "type": "string" } },
+          { "name": "search", "in": "query", "schema": { "type": "string" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 100 } }
+        ],
+        "responses": { "200": { "description": "Owned customization items and counts_by_type" } }
+      }
+    },
+    "/v1/customizations/watchlist": {
+      "get": {
+        "tags": ["Customizations"],
+        "summary": "List customizations saved to the signed-in user's watchlist for future purchase, filterable by type",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "type", "in": "query", "schema": { "type": "string" } },
+          { "name": "category", "in": "query", "schema": { "type": "string" } },
+          { "name": "search", "in": "query", "schema": { "type": "string" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 100 } }
+        ],
+        "responses": { "200": { "description": "Watchlisted customization items and counts_by_type" } }
+      }
+    },
+    "/v1/customizations/{id}/watchlist": {
+      "post": {
+        "tags": ["Customizations"],
+        "summary": "Save an unowned customization item to the user's watchlist",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Saved to watchlist" } }
+      },
+      "delete": {
+        "tags": ["Customizations"],
+        "summary": "Remove a customization item from the user's watchlist",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Removed from watchlist" } }
       }
     },
     "/v1/users/me/customizations": {

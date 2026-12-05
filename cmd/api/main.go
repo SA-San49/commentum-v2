@@ -193,7 +193,12 @@ func main() {
 	mux.Handle("PATCH /v1/users/{id}/role", chain(usersH.ChangeRole, requireClient, requireAuth, requireAdmin))
 
 	// Customizations & Points
-	mux.Handle("GET /v1/customizations", chain(customH.Catalog, requireClient))
+	mux.Handle("GET /v1/customizations", chain(customH.Catalog, requireClient, optionalAuth))
+	mux.Handle("GET /v1/customizations/library", chain(customH.Library, requireClient, requireAuth))
+	mux.Handle("GET /v1/customizations/owned", chain(customH.Owned, requireClient, requireAuth))
+	mux.Handle("GET /v1/customizations/watchlist", chain(customH.Watchlist, requireClient, requireAuth))
+	mux.Handle("POST /v1/customizations/{id}/watchlist", chain(customH.AddWatchlist, requireClient, requireAuth))
+	mux.Handle("DELETE /v1/customizations/{id}/watchlist", chain(customH.RemoveWatchlist, requireClient, requireAuth))
 	mux.Handle("PATCH /v1/users/me/customizations", chain(customH.UpdateMine, requireClient, requireAuth))
 	mux.Handle("POST /v1/customizations/{id}/unlock", chain(customH.Unlock, requireClient, requireAuth))
 	mux.Handle("POST /v1/users/customizations/batch", chain(customH.Batch, requireClient))

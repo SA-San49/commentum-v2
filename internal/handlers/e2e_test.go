@@ -129,7 +129,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 			announcement_reads, announcement_views, announcements,
 			notifications, notification_preferences, fcm_tokens,
 			user_point_adjustments, user_point_rewards, user_points,
-			user_unlocked_customizations, customizations_catalog,
+			user_customization_watchlist, user_unlocked_customizations, customizations_catalog,
 			access_requests, discord_server_configs, discord_links,
 			user_sessions, clients, user_providers, users,
 			media_providers, media
@@ -273,7 +273,12 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	mux.Handle("DELETE /v1/users/{id}/ban", chain(usersH.Unban, requireClient, requireAuth, requireAdmin))
 	mux.Handle("PATCH /v1/users/{id}/role", chain(usersH.ChangeRole, requireClient, requireAuth, requireAdmin))
 
-	mux.Handle("GET /v1/customizations", chain(customH.Catalog, requireClient))
+	mux.Handle("GET /v1/customizations", chain(customH.Catalog, requireClient, optionalAuth))
+	mux.Handle("GET /v1/customizations/library", chain(customH.Library, requireClient, requireAuth))
+	mux.Handle("GET /v1/customizations/owned", chain(customH.Owned, requireClient, requireAuth))
+	mux.Handle("GET /v1/customizations/watchlist", chain(customH.Watchlist, requireClient, requireAuth))
+	mux.Handle("POST /v1/customizations/{id}/watchlist", chain(customH.AddWatchlist, requireClient, requireAuth))
+	mux.Handle("DELETE /v1/customizations/{id}/watchlist", chain(customH.RemoveWatchlist, requireClient, requireAuth))
 	mux.Handle("PATCH /v1/users/me/customizations", chain(customH.UpdateMine, requireClient, requireAuth))
 	mux.Handle("POST /v1/customizations/{id}/unlock", chain(customH.Unlock, requireClient, requireAuth))
 	mux.Handle("POST /v1/users/customizations/batch", chain(customH.Batch, requireClient))
@@ -1072,6 +1077,40 @@ func TestE2E_RemainingEndpoints(t *testing.T) {
 	}
 	if code, body := doReq("POST", "/v1/users/customizations/batch", "", tok, map[string]any{"user_ids": []int64{user1.ID, user2.ID}}); code != 200 || !strings.Contains(string(body), "users") {
 		t.Fatalf("POST /users/customizations/batch failed: %d: %s", code, string(body))
+	}
+
+	// 4b. Customization Watchlist (by type), Owned Library, Auto-remove on Unlock, & /auth/me IDs
+	if code, body := doReq("POST", "/v1/customizations/ban_paid_1/watchlist", user1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), `"watchlisted":true`) {
+		t.Fatalf("POST /customizations/ban_paid_1/watchlist failed: %d: %s", code, string(body))
+	}
+	if code, body := doReq("POST", "/v1/customizations/dec_free_1/watchlist", user1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), `"decoration"`) {
+		t.Fatalf("POST /customizations/dec_free_1/watchlist failed: %d: %s", code, string(body))
+	}
+	if code, body := doReq("GET", "/v1/customizations/watchlist?type=banner", user1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), "ban_paid_1") || strings.Contains(string(body), "dec_free_1") {
+		t.Fatalf("GET /customizations/watchlist?type=banner mismatch: %d: %s", code, string(body))
+	}
+	if code, body := doReq("GET", "/v1/customizations/library", user1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), "ban_paid_1") {
+		t.Fatalf("GET /customizations/library failed: %d: %s", code, string(body))
+	}
+	if code, _ := doReq("DELETE", "/v1/customizations/dec_free_1/watchlist", user1.JWT, tok, nil); code != 200 {
+		t.Fatalf("DELETE /customizations/dec_free_1/watchlist failed: %d", code)
+	}
+	// Unlocking a watchlisted item auto-removes it from watchlist and places it in owned
+	_, _ = doReq("POST", fmt.Sprintf("/v1/users/%d/points/adjust", user1.ID), admin1.JWT, tok, map[string]any{"points": 100, "reason": "watchlist buy"})
+	if code, _ := doReq("POST", "/v1/customizations/ban_paid_1/unlock", user1.JWT, tok, nil); code != 200 {
+		t.Fatalf("unlock watchlisted ban_paid_1 failed: %d", code)
+	}
+	if code, body := doReq("GET", "/v1/customizations/watchlist", user1.JWT, tok, nil); code != 200 || strings.Contains(string(body), "ban_paid_1") {
+		t.Fatalf("expected ban_paid_1 auto-removed from watchlist after unlock, got %d: %s", code, string(body))
+	}
+	if code, body := doReq("GET", "/v1/customizations/owned?type=banner", user1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), "ban_paid_1") {
+		t.Fatalf("expected ban_paid_1 in GET /customizations/owned?type=banner, got %d: %s", code, string(body))
+	}
+	if code, _ := doReq("POST", "/v1/customizations/ban_paid_1/watchlist", user1.JWT, tok, nil); code != 400 {
+		t.Fatalf("expected 400 adding already unlocked item to watchlist, got %d", code)
+	}
+	if code, body := doReq("GET", "/v1/auth/me", user1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), `"unlocked_customizations":["ban_paid_1"]`) {
+		t.Fatalf("expected GET /auth/me to contain unlocked_customizations, got %d: %s", code, string(body))
 	}
 
 	// 5. Notifications Types, Unread, Mark Read, Mark All Read

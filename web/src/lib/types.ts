@@ -46,6 +46,8 @@ export interface UserProfile {
   is_app_owner: BoolFlag;
   restrictions: Restrictions;
   customizations: Customizations;
+  unlocked_customizations?: string[];
+  watchlist_customizations?: string[];
   linked_accounts: Record<string, LinkedTracker>;
   discord?: DiscordLinkInfo | null;
   created_at: string;

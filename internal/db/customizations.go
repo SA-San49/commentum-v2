@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -182,6 +183,14 @@ func UnlockCustomization(ctx context.Context, pool *pgxpool.Pool, user *UserProf
 		return nil, err
 	}
 
+	if _, err := tx.Exec(
+		ctx,
+		`DELETE FROM user_customization_watchlist WHERE user_id = $1 AND customization_id = $2`,
+		user.ID, customizationID,
+	); err != nil {
+		return nil, err
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -287,6 +296,243 @@ func GetBatchUserCustomizations(ctx context.Context, pool *pgxpool.Pool, userIDs
 		}
 	}
 	return out, pRows.Err()
+}
+
+type UserCustomizationItem struct {
+	CatalogItem
+	Unlocked      BoolFlag   `json:"unlocked"`
+	Watchlisted   BoolFlag   `json:"watchlisted"`
+	Equipped      BoolFlag   `json:"equipped"`
+	PointsSpent   int        `json:"points_spent,omitempty"`
+	UnlockedAt    *time.Time `json:"unlocked_at,omitempty"`
+	WatchlistedAt *time.Time `json:"watchlisted_at,omitempty"`
+}
+
+type CustomizationCollectionResult struct {
+	Items        []UserCustomizationItem `json:"items"`
+	Total        int                     `json:"total"`
+	IDs          []string                `json:"ids"`
+	CountsByType map[string]int          `json:"counts_by_type"`
+}
+
+type UserCustomizationLibrary struct {
+	UnlockedIDs           []string       `json:"unlocked_ids"`
+	WatchlistIDs          []string       `json:"watchlist_ids"`
+	OwnedCountsByType     map[string]int `json:"owned_counts_by_type"`
+	WatchlistCountsByType map[string]int `json:"watchlist_counts_by_type"`
+}
+
+func isCatalogItemEquipped(equipped Customizations, it CatalogItem) bool {
+	var current *string
+	switch it.Type {
+	case "decoration":
+		current = equipped.AvatarDecoration
+	case "banner":
+		current = equipped.BannerTheme
+	case "nameplate":
+		current = equipped.NameplateTheme
+	case "effect":
+		current = equipped.ProfileEffectURL
+	}
+	if current == nil || strings.TrimSpace(*current) == "" {
+		return false
+	}
+	v := strings.TrimSpace(*current)
+	return v == it.URL || v == it.ID
+}
+
+func loadCustomizationTypeCounts(ctx context.Context, pool *pgxpool.Pool, tableName string, userID int64) (map[string]int, []string, error) {
+	counts := map[string]int{}
+	ids := make([]string, 0)
+	query := fmt.Sprintf(
+		`SELECT j.customization_id, c.type
+		 FROM %s j
+		 JOIN customizations_catalog c ON c.id = j.customization_id
+		 WHERE j.user_id = $1 AND c.is_active = TRUE`,
+		tableName,
+	)
+	rows, err := pool.Query(ctx, query, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, typ string
+		if err := rows.Scan(&id, &typ); err != nil {
+			return nil, nil, err
+		}
+		ids = append(ids, id)
+		counts[typ]++
+	}
+	return counts, ids, rows.Err()
+}
+
+func listUserCustomizationCollection(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	user *UserProfile,
+	mode string, // "owned" or "watchlist"
+	itemType, category, search string,
+	page, limit int,
+) (*CustomizationCollectionResult, error) {
+	tableName := "user_unlocked_customizations"
+	orderCol := "unlocked_at"
+	if mode == "watchlist" {
+		tableName = "user_customization_watchlist"
+		orderCol = "created_at"
+	}
+
+	counts, ids, err := loadCustomizationTypeCounts(ctx, pool, tableName, user.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	var total int
+	countQuery := fmt.Sprintf(
+		`SELECT COUNT(*)
+		 FROM %s j
+		 JOIN customizations_catalog c ON c.id = j.customization_id
+		 WHERE j.user_id = $1 AND c.is_active = TRUE
+		   AND ($2 = '' OR c.type = $2)
+		   AND ($3 = '' OR lower(c.category) LIKE '%%' || lower($3) || '%%')
+		   AND ($4 = '' OR lower(c.title) LIKE '%%' || lower($4) || '%%' OR lower(COALESCE(c.description, '')) LIKE '%%' || lower($4) || '%%')`,
+		tableName,
+	)
+	if err := pool.QueryRow(ctx, countQuery, user.ID, itemType, category, search).Scan(&total); err != nil {
+		return nil, err
+	}
+
+	offset := (page - 1) * limit
+	selectExtras := "j.points_spent, j.unlocked_at, NULL::timestamptz AS watchlisted_at"
+	if mode == "watchlist" {
+		selectExtras = "0 AS points_spent, NULL::timestamptz AS unlocked_at, j.created_at AS watchlisted_at"
+	}
+	listQuery := fmt.Sprintf(
+		`SELECT c.id, c.type, c.title, c.category, c.url, c.asset_id, c.description, c.metadata, c.points_required, c.display_order,
+		        EXISTS(SELECT 1 FROM user_unlocked_customizations u WHERE u.user_id = $1 AND u.customization_id = c.id) AS is_unlocked,
+		        EXISTS(SELECT 1 FROM user_customization_watchlist w WHERE w.user_id = $1 AND w.customization_id = c.id) AS is_watchlisted,
+		        %s
+		 FROM %s j
+		 JOIN customizations_catalog c ON c.id = j.customization_id
+		 WHERE j.user_id = $1 AND c.is_active = TRUE
+		   AND ($2 = '' OR c.type = $2)
+		   AND ($3 = '' OR lower(c.category) LIKE '%%' || lower($3) || '%%')
+		   AND ($4 = '' OR lower(c.title) LIKE '%%' || lower($4) || '%%' OR lower(COALESCE(c.description, '')) LIKE '%%' || lower($4) || '%%')
+		 ORDER BY j.%s DESC, c.display_order ASC, c.title ASC
+		 LIMIT $5 OFFSET $6`,
+		selectExtras, tableName, orderCol,
+	)
+	rows, err := pool.Query(ctx, listQuery, user.ID, itemType, category, search, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]UserCustomizationItem, 0)
+	for rows.Next() {
+		var entry UserCustomizationItem
+		var unlockedBool, watchlistedBool bool
+		if err := rows.Scan(
+			&entry.ID, &entry.Type, &entry.Title, &entry.Category, &entry.URL,
+			&entry.AssetID, &entry.Description, &entry.Metadata, &entry.PointsRequired, &entry.DisplayOrder,
+			&unlockedBool, &watchlistedBool,
+			&entry.PointsSpent, &entry.UnlockedAt, &entry.WatchlistedAt,
+		); err != nil {
+			return nil, err
+		}
+		entry.Unlocked = BoolFlag(unlockedBool)
+		entry.Watchlisted = BoolFlag(watchlistedBool)
+		entry.Equipped = BoolFlag(isCatalogItemEquipped(user.Customizations, entry.CatalogItem))
+		items = append(items, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return &CustomizationCollectionResult{
+		Items:        items,
+		Total:        total,
+		IDs:          ids,
+		CountsByType: counts,
+	}, nil
+}
+
+func ListUserOwnedCustomizations(ctx context.Context, pool *pgxpool.Pool, user *UserProfile, itemType, category, search string, page, limit int) (*CustomizationCollectionResult, error) {
+	return listUserCustomizationCollection(ctx, pool, user, "owned", itemType, category, search, page, limit)
+}
+
+func ListUserWatchlistCustomizations(ctx context.Context, pool *pgxpool.Pool, user *UserProfile, itemType, category, search string, page, limit int) (*CustomizationCollectionResult, error) {
+	return listUserCustomizationCollection(ctx, pool, user, "watchlist", itemType, category, search, page, limit)
+}
+
+func AddCustomizationToWatchlist(ctx context.Context, pool *pgxpool.Pool, userID int64, customizationID string) (*CatalogItem, error) {
+	var it CatalogItem
+	err := pool.QueryRow(
+		ctx,
+		`SELECT id, type, title, category, url, asset_id, description, metadata, points_required, display_order
+		 FROM customizations_catalog
+		 WHERE id = $1 AND is_active = TRUE`,
+		customizationID,
+	).Scan(
+		&it.ID, &it.Type, &it.Title, &it.Category, &it.URL,
+		&it.AssetID, &it.Description, &it.Metadata, &it.PointsRequired, &it.DisplayOrder,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrCustomizationNotFound
+		}
+		return nil, err
+	}
+
+	var alreadyUnlocked bool
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT EXISTS(SELECT 1 FROM user_unlocked_customizations WHERE user_id = $1 AND customization_id = $2)`,
+		userID, customizationID,
+	).Scan(&alreadyUnlocked); err != nil {
+		return nil, err
+	}
+	if alreadyUnlocked {
+		return nil, ErrAlreadyUnlocked
+	}
+
+	if _, err := pool.Exec(
+		ctx,
+		`INSERT INTO user_customization_watchlist (user_id, customization_id)
+		 VALUES ($1, $2)
+		 ON CONFLICT (user_id, customization_id) DO NOTHING`,
+		userID, customizationID,
+	); err != nil {
+		return nil, err
+	}
+	return &it, nil
+}
+
+func RemoveCustomizationFromWatchlist(ctx context.Context, pool *pgxpool.Pool, userID int64, customizationID string) error {
+	_, err := pool.Exec(
+		ctx,
+		`DELETE FROM user_customization_watchlist WHERE user_id = $1 AND customization_id = $2`,
+		userID, customizationID,
+	)
+	return err
+}
+
+func GetUserCustomizationLibrary(ctx context.Context, pool *pgxpool.Pool, userID int64) (*UserCustomizationLibrary, error) {
+	ownedCounts, unlockedIDs, err := loadCustomizationTypeCounts(ctx, pool, "user_unlocked_customizations", userID)
+	if err != nil {
+		return nil, err
+	}
+	watchlistCounts, watchlistIDs, err := loadCustomizationTypeCounts(ctx, pool, "user_customization_watchlist", userID)
+	if err != nil {
+		return nil, err
+	}
+	return &UserCustomizationLibrary{
+		UnlockedIDs:           unlockedIDs,
+		WatchlistIDs:          watchlistIDs,
+		OwnedCountsByType:     ownedCounts,
+		WatchlistCountsByType: watchlistCounts,
+	}, nil
 }
 
 // cleanOptionalURL trims empty strings to nil so optional URL clears cleanly.

@@ -151,19 +151,21 @@ type DiscordLinkInfo struct {
 }
 
 type UserProfile struct {
-	ID              int64                     `json:"id"`
-	Username        string                    `json:"username"`
-	AvatarURL       *string                   `json:"avatar_url,omitempty"`
-	BannerURL       *string                   `json:"banner_url,omitempty"`
-	PrimaryProvider string                    `json:"primary_tracker"`
-	Role            string                    `json:"-"`
+	ID                      int64                     `json:"id"`
+	Username                string                    `json:"username"`
+	AvatarURL               *string                   `json:"avatar_url,omitempty"`
+	BannerURL               *string                   `json:"banner_url,omitempty"`
+	PrimaryProvider         string                    `json:"primary_tracker"`
+	Role                    string                    `json:"-"`
 	RoleFlags
-	Restrictions    RestrictionStatus         `json:"restrictions"`
-	Customizations  Customizations            `json:"customizations"`
-	LinkedAccounts  map[string]LinkedProvider `json:"linked_accounts"`
-	Discord         *DiscordLinkInfo          `json:"discord,omitempty"`
-	CreatedAt       time.Time                 `json:"created_at"`
-	UpdatedAt       time.Time                 `json:"updated_at"`
+	Restrictions            RestrictionStatus         `json:"restrictions"`
+	Customizations          Customizations            `json:"customizations"`
+	UnlockedCustomizations  []string                  `json:"unlocked_customizations"`
+	WatchlistCustomizations []string                  `json:"watchlist_customizations"`
+	LinkedAccounts          map[string]LinkedProvider `json:"linked_accounts"`
+	Discord                 *DiscordLinkInfo          `json:"discord,omitempty"`
+	CreatedAt               time.Time                 `json:"created_at"`
+	UpdatedAt               time.Time                 `json:"updated_at"`
 }
 
 // ResolveAndSyncUser finds or creates a single unified user for the verified
@@ -382,7 +384,37 @@ func GetUserProfile(ctx context.Context, pool *pgxpool.Pool, userID int64) (*Use
 		u.RoleFlags = ResolveRoleFlags("owner")
 	}
 
+	unlocked, err := loadUserCustomizationIDs(ctx, pool, `SELECT customization_id FROM user_unlocked_customizations WHERE user_id = $1 ORDER BY unlocked_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	u.UnlockedCustomizations = unlocked
+
+	watchlist, err := loadUserCustomizationIDs(ctx, pool, `SELECT customization_id FROM user_customization_watchlist WHERE user_id = $1 ORDER BY created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	u.WatchlistCustomizations = watchlist
+
 	return &u, nil
+}
+
+func loadUserCustomizationIDs(ctx context.Context, pool *pgxpool.Pool, query string, userID int64) ([]string, error) {
+	rows, err := pool.Query(ctx, query, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func LinkProvider(ctx context.Context, pool *pgxpool.Pool, userID int64, acct providers.VerifiedAccount) (*UserProfile, error) {

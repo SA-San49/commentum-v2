@@ -4,12 +4,15 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Award,
   Bell,
+  Bookmark,
+  BookmarkCheck,
   CheckCheck,
   Edit3,
   ExternalLink,
   Link2,
   Megaphone,
   MessageSquare,
+  PackageCheck,
   Send,
   ShieldAlert,
   Sparkles,
@@ -117,6 +120,9 @@ export function UserWorkspace({ section }: { section: UserSection }) {
 
   // Customizations state
   const [catalog, setCatalog] = useState<CustomizationItem[]>([]);
+  const [unlockedIds, setUnlockedIds] = useState<string[]>([]);
+  const [watchlistIds, setWatchlistIds] = useState<string[]>([]);
+  const [customViewMode, setCustomViewMode] = useState<"store" | "owned" | "watchlist">("store");
   const [customTypeFilter, setCustomTypeFilter] = useState("all");
   const [customCategoryFilter, setCustomCategoryFilter] = useState("all");
   const [customPriceFilter, setCustomPriceFilter] = useState<"all" | "free" | "paid">("all");
@@ -226,12 +232,18 @@ export function UserWorkspace({ section }: { section: UserSection }) {
   // Customizations loader
   const loadCustomizations = useCallback(async () => {
     try {
-      const res = await apiFetch<{ items: CustomizationItem[] }>("/v1/customizations?limit=2000");
+      const res = await apiFetch<{
+        items: CustomizationItem[];
+        unlocked_ids?: string[];
+        watchlist_ids?: string[];
+      }>("/v1/customizations?limit=2000");
       setCatalog(res.items || []);
+      setUnlockedIds(res.unlocked_ids || user?.unlocked_customizations || []);
+      setWatchlistIds(res.watchlist_ids || user?.watchlist_customizations || []);
     } catch (e) {
       setNotice({ type: "error", text: e instanceof Error ? e.message : "Failed to load customizations" });
     }
-  }, []);
+  }, [user?.unlocked_customizations, user?.watchlist_customizations]);
 
   // Leaderboard loader
   const loadLeaderboard = useCallback(async () => {
@@ -299,17 +311,38 @@ export function UserWorkspace({ section }: { section: UserSection }) {
     loadRequests,
   ]);
 
+  const unlockedSet = useMemo(() => new Set(unlockedIds), [unlockedIds]);
+  const watchlistSet = useMemo(() => new Set(watchlistIds), [watchlistIds]);
+
+  const viewBaseCatalog = useMemo(() => {
+    if (customViewMode === "owned") {
+      return catalog.filter((it) => unlockedSet.has(it.id));
+    }
+    if (customViewMode === "watchlist") {
+      return catalog.filter((it) => watchlistSet.has(it.id));
+    }
+    return catalog;
+  }, [catalog, customViewMode, unlockedSet, watchlistSet]);
+
+  const viewTypeCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: viewBaseCatalog.length };
+    for (const it of viewBaseCatalog) {
+      counts[it.type] = (counts[it.type] || 0) + 1;
+    }
+    return counts;
+  }, [viewBaseCatalog]);
+
   const customCategories = useMemo(() => {
     const set = new Set<string>();
-    for (const it of catalog) {
+    for (const it of viewBaseCatalog) {
       if (it.category) set.add(it.category);
     }
     return Array.from(set).sort();
-  }, [catalog]);
+  }, [viewBaseCatalog]);
 
   const filteredCatalog = useMemo(() => {
     const q = customSearch.trim().toLowerCase();
-    return catalog.filter((it) => {
+    return viewBaseCatalog.filter((it) => {
       if (customTypeFilter !== "all" && it.type !== customTypeFilter) return false;
       if (customCategoryFilter !== "all" && it.category !== customCategoryFilter) return false;
       if (customPriceFilter === "free" && it.points_required > 0) return false;
@@ -317,7 +350,7 @@ export function UserWorkspace({ section }: { section: UserSection }) {
       if (q && !it.title.toLowerCase().includes(q) && !it.category.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [catalog, customTypeFilter, customCategoryFilter, customPriceFilter, customSearch]);
+  }, [viewBaseCatalog, customTypeFilter, customCategoryFilter, customPriceFilter, customSearch]);
 
   const pagedCatalog = useMemo(() => {
     const start = (customPage - 1) * customLimit;
@@ -493,12 +526,47 @@ export function UserWorkspace({ section }: { section: UserSection }) {
         method: "PATCH",
         body: JSON.stringify({ [field]: val }),
       });
+      const nextUnlocked = unlockedIds.includes(item.id) ? unlockedIds : [item.id, ...unlockedIds];
+      const nextWatchlist = watchlistIds.filter((id) => id !== item.id);
+      setUnlockedIds(nextUnlocked);
+      setWatchlistIds(nextWatchlist);
       if (res.customizations) {
-        setUserDirect({ ...user, customizations: res.customizations });
+        setUserDirect({
+          ...user,
+          customizations: res.customizations,
+          unlocked_customizations: nextUnlocked,
+          watchlist_customizations: nextWatchlist,
+        });
       }
       setNotice({ type: "success", text: `Equipped "${item.title}"!` });
     } catch (e) {
       setNotice({ type: "error", text: e instanceof Error ? e.message : "Customization update failed" });
+    }
+  };
+
+  const handleToggleWatchlist = async (item: CustomizationItem) => {
+    setNotice(null);
+    const isSaved = watchlistSet.has(item.id);
+    try {
+      await apiFetch(`/v1/customizations/${encodeURIComponent(item.id)}/watchlist`, {
+        method: isSaved ? "DELETE" : "POST",
+      });
+      const nextWatchlist = isSaved
+        ? watchlistIds.filter((id) => id !== item.id)
+        : [item.id, ...watchlistIds];
+      setWatchlistIds(nextWatchlist);
+      setUserDirect({
+        ...user,
+        watchlist_customizations: nextWatchlist,
+      });
+      setNotice({
+        type: "success",
+        text: isSaved
+          ? `Removed "${item.title}" from your watchlist.`
+          : `Saved "${item.title}" (${item.type}) to your watchlist!`,
+      });
+    } catch (e) {
+      setNotice({ type: "error", text: e instanceof Error ? e.message : "Watchlist update failed" });
     }
   };
 
@@ -1283,6 +1351,64 @@ export function UserWorkspace({ section }: { section: UserSection }) {
           </Card>
 
           <Card>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomViewMode("store");
+                    setCustomPage(1);
+                  }}
+                  className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                    customViewMode === "store"
+                      ? "bg-indigo-600 text-white"
+                      : "bg-white/5 text-slate-300 hover:text-white"
+                  }`}
+                >
+                  Store ({catalog.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomViewMode("owned");
+                    setCustomCategoryFilter("all");
+                    setCustomPage(1);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                    customViewMode === "owned"
+                      ? "bg-emerald-600 text-white"
+                      : "bg-white/5 text-slate-300 hover:text-white"
+                  }`}
+                >
+                  <PackageCheck className="h-3.5 w-3.5" />
+                  Owned ({unlockedIds.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomViewMode("watchlist");
+                    setCustomCategoryFilter("all");
+                    setCustomPage(1);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                    customViewMode === "watchlist"
+                      ? "bg-amber-600 text-white"
+                      : "bg-white/5 text-slate-300 hover:text-white"
+                  }`}
+                >
+                  <Bookmark className="h-3.5 w-3.5" />
+                  Watchlist ({watchlistIds.length})
+                </button>
+              </div>
+              <div className="text-xs text-slate-400">
+                {customViewMode === "owned"
+                  ? "Already bought & unlocked items — click Equip to switch anytime"
+                  : customViewMode === "watchlist"
+                  ? "Saved for future purchase — auto-moves to Owned when unlocked"
+                  : "Browse full store or bookmark items to your Watchlist"}
+              </div>
+            </div>
+
             <div className="mb-4 flex flex-wrap items-center gap-2.5">
               {CUSTOM_TYPES.map((t) => (
                 <button
@@ -1296,7 +1422,7 @@ export function UserWorkspace({ section }: { section: UserSection }) {
                     customTypeFilter === t.id ? "bg-indigo-600 text-white" : "bg-white/5 text-slate-300 hover:text-white"
                   }`}
                 >
-                  {t.label}
+                  {t.label} ({viewTypeCounts[t.id] || 0})
                 </button>
               ))}
               <select
@@ -1338,7 +1464,13 @@ export function UserWorkspace({ section }: { section: UserSection }) {
             </div>
 
             {pagedCatalog.length === 0 ? (
-              <p className="py-6 text-center text-sm text-slate-400">No items match those filters.</p>
+              <p className="py-6 text-center text-sm text-slate-400">
+                {customViewMode === "owned"
+                  ? "No unlocked items match those filters yet."
+                  : customViewMode === "watchlist"
+                  ? "No saved items in your watchlist match those filters."
+                  : "No items match those filters."}
+              </p>
             ) : (
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {pagedCatalog.map((item) => {
@@ -1351,12 +1483,16 @@ export function UserWorkspace({ section }: { section: UserSection }) {
                   const slotField = fieldMap[item.type] || "avatar_decoration";
                   const currentVal = user.customizations[slotField];
                   const isEquipped = Boolean(currentVal && (currentVal === item.url || currentVal === item.id));
+                  const isUnlocked = unlockedSet.has(item.id);
+                  const isSaved = watchlistSet.has(item.id);
                   return (
                     <div
                       key={item.id}
                       className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 ${
                         isEquipped
                           ? "border-emerald-400/40 bg-emerald-500/10"
+                          : isUnlocked
+                          ? "border-indigo-400/25 bg-indigo-500/5"
                           : "border-white/10 bg-slate-950/65"
                       }`}
                     >
@@ -1369,24 +1505,47 @@ export function UserWorkspace({ section }: { section: UserSection }) {
                           />
                         )}
                         <div className="min-w-0">
-                          <div className="truncate text-sm font-semibold text-white">{item.title}</div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-sm font-semibold text-white">{item.title}</span>
+                            {isUnlocked && (
+                              <span className="shrink-0 rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200">
+                                Owned
+                              </span>
+                            )}
+                          </div>
                           <div className="truncate text-[11px] text-slate-400">
                             {item.type} · {item.category} · {item.points_required === 0 ? "Free" : `${item.points_required} pts`}
                           </div>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleEquipCustomization(item)}
-                        className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold ${
-                          isEquipped
-                            ? "border border-emerald-400/35 bg-emerald-500/20 text-emerald-200"
-                            : "bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/35"
-                        }`}
-                      >
-                        <Sparkles className="mr-1 inline h-3.5 w-3.5" />
-                        {isEquipped ? "Equipped" : "Equip"}
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {!isUnlocked && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleWatchlist(item)}
+                            title={isSaved ? "Remove from watchlist" : "Save to watchlist"}
+                            className={`rounded-xl p-2 text-xs transition ${
+                              isSaved
+                                ? "border border-amber-400/35 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                                : "border border-white/10 bg-white/5 text-slate-300 hover:bg-white/15 hover:text-white"
+                            }`}
+                          >
+                            {isSaved ? <BookmarkCheck className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleEquipCustomization(item)}
+                          className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold ${
+                            isEquipped
+                              ? "border border-emerald-400/35 bg-emerald-500/20 text-emerald-200"
+                              : "bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/35"
+                          }`}
+                        >
+                          <Sparkles className="mr-1 inline h-3.5 w-3.5" />
+                          {isEquipped ? "Equipped" : isUnlocked || item.points_required === 0 ? "Equip" : "Unlock & Equip"}
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
