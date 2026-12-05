@@ -290,12 +290,38 @@ export default function HomePage() {
           <BookOpen className="h-3.5 w-3.5" /> API Documentation
         </Link>
         <div className="rounded-xl border border-white/10 bg-slate-900/80 p-3">
-          <div className="flex items-center gap-2">
-            {user.is_owner === 1 && <Crown className="h-3.5 w-3.5 text-amber-400" />}
-            <span className="truncate text-xs font-semibold text-white">{user.username}</span>
-            <span className="text-[11px] text-slate-400">#{user.id}</span>
+          <div className="flex items-center gap-3">
+            <div className="relative h-9 w-9 shrink-0">
+              {user.avatar_url ? (
+                <img
+                  src={user.avatar_url}
+                  alt={user.username}
+                  className="h-9 w-9 rounded-full border border-white/15 object-cover"
+                />
+              ) : (
+                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-indigo-500/20 text-xs font-bold text-indigo-200">
+                  {user.username.slice(0, 2).toUpperCase()}
+                </div>
+              )}
+              {user.customizations?.avatar_decoration && (
+                <img
+                  src={user.customizations.avatar_decoration}
+                  alt=""
+                  className="pointer-events-none absolute -inset-1 h-11 w-11 object-contain"
+                />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                {user.is_owner === 1 && <Crown className="h-3.5 w-3.5 shrink-0 text-amber-400" />}
+                <span className="truncate text-xs font-semibold text-white">{user.username}</span>
+              </div>
+              <div className="text-[11px] text-slate-400">
+                ID #{user.id} · {user.primary_tracker.toUpperCase()}
+              </div>
+            </div>
           </div>
-          <div className="mt-2">
+          <div className="mt-2.5">
             <RolePills user={user} />
           </div>
         </div>
@@ -368,9 +394,19 @@ export default function HomePage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <div className="hidden md:block">
-              <RolePills user={user} />
-            </div>
+            <button
+              type="button"
+              onClick={() => selectSection("overview")}
+              className="hidden sm:flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10"
+            >
+              {user.avatar_url ? (
+                <img src={user.avatar_url} alt={user.username} className="h-5 w-5 rounded-full object-cover" />
+              ) : (
+                <User className="h-3.5 w-3.5 text-slate-400" />
+              )}
+              <span className="font-medium text-white">{user.username}</span>
+              <span className="text-[11px] text-slate-400">· {roleLabel(user)}</span>
+            </button>
             <button
               type="button"
               onClick={() => void logout()}

@@ -58,6 +58,29 @@ const CUSTOM_TYPES = [
   { id: "effect", label: "Effects" },
 ] as const;
 
+type RawNotifType = string | { type?: string };
+
+function isVideoMedia(url?: string | null): boolean {
+  if (!url) return false;
+  const clean = url.split("?")[0].toLowerCase();
+  return clean.endsWith(".webm") || clean.endsWith(".mp4");
+}
+
+function MediaThumb({
+  url,
+  alt,
+  className,
+}: {
+  url: string;
+  alt: string;
+  className: string;
+}) {
+  if (isVideoMedia(url)) {
+    return <video src={url} autoPlay loop muted playsInline className={className} />;
+  }
+  return <img src={url} alt={alt} className={className} />;
+}
+
 export function UserWorkspace({ section }: { section: UserSection }) {
   const { user, setUserDirect } = useAuth();
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -132,11 +155,15 @@ export function UserWorkspace({ section }: { section: UserSection }) {
   // Overview loader
   const loadOverview = useCallback(async () => {
     if (!user) return;
-    try {
-      const res = await apiFetch<{ data?: PointsSummary }>(`/v1/users/${user.id}/points`);
-      if (res.data) setPoints(res.data);
-    } catch {
-      // ignore
+    const [pRes, cRes] = await Promise.allSettled([
+      apiFetch<{ data?: PointsSummary }>(`/v1/users/${user.id}/points`),
+      apiFetch<{ items?: CustomizationItem[] }>("/v1/customizations?limit=2000"),
+    ]);
+    if (pRes.status === "fulfilled" && pRes.value.data) {
+      setPoints(pRes.value.data);
+    }
+    if (cRes.status === "fulfilled" && cRes.value.items) {
+      setCatalog(cRes.value.items);
     }
   }, [user]);
 
@@ -175,7 +202,7 @@ export function UserWorkspace({ section }: { section: UserSection }) {
         notifications: NotificationItem[];
         total: number;
         unread_count: number;
-        available_types?: string[];
+        available_types?: RawNotifType[];
       }>(`/v1/notifications?${qs.toString()}`),
       apiFetch<{ preferences: NotificationPreferences }>("/v1/notifications/preferences"),
     ]);
@@ -184,7 +211,12 @@ export function UserWorkspace({ section }: { section: UserSection }) {
       setNotifications(nRes.value.notifications || []);
       setNotifTotal(nRes.value.total || 0);
       setUnreadCount(Number(nRes.value.unread_count ?? 0));
-      if (nRes.value.available_types) setAvailableNotifTypes(nRes.value.available_types);
+      if (Array.isArray(nRes.value.available_types)) {
+        const normalized = nRes.value.available_types
+          .map((t) => (typeof t === "string" ? t : t?.type || ""))
+          .filter(Boolean);
+        setAvailableNotifTypes(Array.from(new Set(normalized)));
+      }
     }
     if (pRes.status === "fulfilled" && pRes.value.preferences) {
       setPrefs(pRes.value.preferences);
@@ -194,7 +226,7 @@ export function UserWorkspace({ section }: { section: UserSection }) {
   // Customizations loader
   const loadCustomizations = useCallback(async () => {
     try {
-      const res = await apiFetch<{ items: CustomizationItem[] }>("/v1/customizations?limit=500");
+      const res = await apiFetch<{ items: CustomizationItem[] }>("/v1/customizations?limit=2000");
       setCatalog(res.items || []);
     } catch (e) {
       setNotice({ type: "error", text: e instanceof Error ? e.message : "Failed to load customizations" });
@@ -541,6 +573,11 @@ export function UserWorkspace({ section }: { section: UserSection }) {
     }
   };
 
+  const findEquippedItem = (val?: string | null): CustomizationItem | undefined => {
+    if (!val) return undefined;
+    return catalog.find((it) => it.url === val || it.id === val);
+  };
+
   return (
     <div className="space-y-6">
       {notice && <BannerMessage type={notice.type} message={notice.text} onClose={() => setNotice(null)} />}
@@ -555,51 +592,108 @@ export function UserWorkspace({ section }: { section: UserSection }) {
 
           <div className="grid gap-6 lg:grid-cols-2">
             <Card title="Identity & Equipped Style" subtitle="Your unified Commentum profile">
-              <div className="flex flex-wrap items-center gap-4">
-                {user.avatar_url ? (
-                  <img
-                    src={user.avatar_url}
-                    alt={user.username}
-                    className="h-16 w-16 rounded-2xl border border-white/10 object-cover"
-                  />
-                ) : (
-                  <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-500/20 text-xl font-bold text-indigo-200">
-                    {user.username.slice(0, 2).toUpperCase()}
+              <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-slate-950/75 p-4">
+                {user.customizations.banner_theme && (
+                  <div className="absolute inset-0 opacity-30 pointer-events-none">
+                    <MediaThumb
+                      url={user.customizations.banner_theme}
+                      alt="Profile banner"
+                      className="h-full w-full object-cover"
+                    />
                   </div>
                 )}
-                <div className="space-y-1.5">
-                  <div className="text-lg font-bold text-white">{user.username}</div>
-                  <div className="text-xs text-slate-400">
-                    Status: {user.restrictions.banned ? "Banned" : user.restrictions.muted ? "Muted" : "Active"} · Warnings:{" "}
-                    {user.restrictions.warnings_count}
+                <div className="relative z-10 flex flex-wrap items-center gap-4">
+                  <div className="relative h-16 w-16 shrink-0">
+                    {user.avatar_url ? (
+                      <img
+                        src={user.avatar_url}
+                        alt={user.username}
+                        className="h-16 w-16 rounded-2xl border border-white/15 object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-500/20 text-xl font-bold text-indigo-200">
+                        {user.username.slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    {user.customizations.avatar_decoration && (
+                      <MediaThumb
+                        url={user.customizations.avatar_decoration}
+                        alt="Avatar decoration"
+                        className="pointer-events-none absolute -inset-2 h-20 w-20 object-contain"
+                      />
+                    )}
                   </div>
-                  {points?.badges && points.badges.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {points.badges.map((b) => (
-                        <span
-                          key={b.id}
-                          title={b.description || b.name}
-                          className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] text-slate-200"
-                        >
-                          {b.icon_url && <img src={b.icon_url} alt={b.name} className="h-3.5 w-3.5" />}
-                          {b.name}
-                        </span>
-                      ))}
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-lg font-bold text-white">{user.username}</span>
+                      <span className="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                        ID #{user.id}
+                      </span>
                     </div>
-                  )}
+                    <div className="text-xs text-slate-300">
+                      Status: {user.restrictions.banned ? "Banned" : user.restrictions.muted ? "Muted" : "Active"} ·
+                      Warnings: {user.restrictions.warnings_count}
+                    </div>
+                    {points?.badges && points.badges.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {points.badges.map((b) => (
+                          <span
+                            key={b.id}
+                            title={b.description || b.name}
+                            className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-slate-900/80 px-2 py-0.5 text-[11px] text-slate-200"
+                          >
+                            {b.icon_url && <img src={b.icon_url} alt={b.name} className="h-3.5 w-3.5" />}
+                            {b.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
-              <div className="mt-4 grid gap-2 sm:grid-cols-2 text-xs text-slate-400 border-t border-white/10 pt-3">
-                <div>Decoration: {user.customizations.avatar_decoration ? "Equipped" : "None"}</div>
-                <div>Banner: {user.customizations.banner_theme ? "Equipped" : "None"}</div>
-                <div>Nameplate: {user.customizations.nameplate_theme ? "Equipped" : "None"}</div>
-                <div>Effect: {user.customizations.profile_effect_url ? "Equipped" : "None"}</div>
+
+              <div className="mt-4 grid gap-2.5 sm:grid-cols-2 text-xs">
+                {(
+                  [
+                    ["avatar_decoration", "Decoration"],
+                    ["banner_theme", "Banner"],
+                    ["nameplate_theme", "Nameplate"],
+                    ["profile_effect_url", "Effect"],
+                  ] as Array<[keyof Customizations, string]>
+                ).map(([field, label]) => {
+                  const raw = user.customizations[field];
+                  const matched = findEquippedItem(raw);
+                  return (
+                    <div
+                      key={field}
+                      className="flex items-center gap-2.5 rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2"
+                    >
+                      {raw && (
+                        <MediaThumb
+                          url={raw}
+                          alt={matched?.title || label}
+                          className="h-8 w-8 shrink-0 rounded-lg bg-slate-900 object-cover"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-slate-400">{label}</div>
+                        <div className="truncate font-medium text-white">
+                          {matched?.title || (raw ? "Equipped" : "None")}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </Card>
 
             <Card
               title="Points, Tier & Breakdown"
-              subtitle={points ? `Leaderboard Rank #${points.rank} · Longest streak: ${points.longest_streak}d` : "Loading..."}
+              subtitle={
+                points
+                  ? `${points.rank != null ? `Leaderboard Rank #${points.rank}` : "Staff / Unranked"} · Longest streak: ${points.longest_streak}d`
+                  : "Loading..."
+              }
             >
               <div className="flex items-center justify-between">
                 <div>
@@ -1073,37 +1167,118 @@ export function UserWorkspace({ section }: { section: UserSection }) {
             description={`Browse all ${catalog.length} items · Unlock and equip decorations, banners, nameplates, and effects`}
           />
 
-          <Card title="Currently Equipped" subtitle="Clear any slot to reset to default">
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4 text-xs">
-              {(
-                [
-                  ["avatar_decoration", "Avatar Decoration"],
-                  ["banner_theme", "Profile Banner"],
-                  ["nameplate_theme", "Nameplate"],
-                  ["profile_effect_url", "Profile Effect"],
-                ] as Array<[keyof Customizations, string]>
-              ).map(([field, label]) => (
-                <div
-                  key={field}
-                  className="flex items-center justify-between rounded-xl border border-white/10 bg-slate-950/65 px-3 py-2.5"
-                >
-                  <div>
-                    <div className="font-semibold text-white">{label}</div>
-                    <div className="text-[11px] text-slate-400">
-                      {user.customizations[field] ? "Active" : "Empty"}
-                    </div>
+          <Card title="Currently Equipped & Live Preview" subtitle="Active customizations displayed on your Commentum profile and comments">
+            <div className="grid gap-4 lg:grid-cols-5">
+              {/* Live Mini Profile Preview */}
+              <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-slate-950/80 p-4 lg:col-span-2 flex items-center gap-4">
+                {user.customizations.banner_theme && (
+                  <div className="pointer-events-none absolute inset-0 opacity-35">
+                    <MediaThumb
+                      url={user.customizations.banner_theme}
+                      alt="Equipped banner"
+                      className="h-full w-full object-cover"
+                    />
                   </div>
-                  {user.customizations[field] && (
-                    <button
-                      type="button"
-                      onClick={() => handleUnequipSlot(field, label)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-[11px] text-slate-300 hover:text-white"
-                    >
-                      <X className="h-3 w-3" /> Clear
-                    </button>
-                  )}
+                )}
+                {user.customizations.profile_effect_url && (
+                  <div className="pointer-events-none absolute inset-0 opacity-45">
+                    <MediaThumb
+                      url={user.customizations.profile_effect_url}
+                      alt="Equipped effect"
+                      className="h-full w-full object-cover"
+                    />
+                  </div>
+                )}
+                <div className="relative z-10 flex items-center gap-3.5">
+                  <div className="relative h-14 w-14 shrink-0">
+                    {user.avatar_url ? (
+                      <img
+                        src={user.avatar_url}
+                        alt={user.username}
+                        className="h-14 w-14 rounded-2xl border border-white/15 object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-500/20 text-lg font-bold text-indigo-200">
+                        {user.username.slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    {user.customizations.avatar_decoration && (
+                      <MediaThumb
+                        url={user.customizations.avatar_decoration}
+                        alt="Avatar decoration"
+                        className="pointer-events-none absolute -inset-2 h-[72px] w-[72px] object-contain"
+                      />
+                    )}
+                  </div>
+                  <div className="relative z-10 min-w-0">
+                    <div className="truncate text-sm font-bold text-white">{user.username}</div>
+                    <div className="text-[11px] text-slate-300">Live Profile Preview</div>
+                    {user.customizations.nameplate_theme && (
+                      <div className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-slate-900/75 px-2 py-0.5 text-[10px] text-indigo-200">
+                        <MediaThumb
+                          url={user.customizations.nameplate_theme}
+                          alt="Nameplate"
+                          className="h-4 w-8 rounded object-cover"
+                        />
+                        <span>{findEquippedItem(user.customizations.nameplate_theme)?.title || "Nameplate"}</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              ))}
+              </div>
+
+              {/* 4 Equipped Slots */}
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:col-span-3 text-xs">
+                {(
+                  [
+                    ["avatar_decoration", "Avatar Decoration"],
+                    ["banner_theme", "Profile Banner"],
+                    ["nameplate_theme", "Nameplate"],
+                    ["profile_effect_url", "Profile Effect"],
+                  ] as Array<[keyof Customizations, string]>
+                ).map(([field, label]) => {
+                  const val = user.customizations[field];
+                  const item = findEquippedItem(val);
+                  return (
+                    <div
+                      key={field}
+                      className="flex items-center justify-between gap-2.5 rounded-xl border border-white/10 bg-slate-950/65 px-3 py-2.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        {val ? (
+                          <MediaThumb
+                            url={val}
+                            alt={item?.title || label}
+                            className="h-10 w-10 shrink-0 rounded-lg bg-slate-900 object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-dashed border-white/10 bg-slate-900/40 text-[10px] text-slate-500">
+                            None
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-[11px] text-slate-400">{label}</div>
+                          <div className="truncate font-semibold text-white">
+                            {item?.title || (val ? "Custom Equipped" : "Empty Slot")}
+                          </div>
+                          {item?.category && (
+                            <div className="truncate text-[10px] text-indigo-300">{item.category}</div>
+                          )}
+                        </div>
+                      </div>
+                      {val && (
+                        <button
+                          type="button"
+                          onClick={() => handleUnequipSlot(field, label)}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-[11px] text-slate-300 hover:bg-rose-500/20 hover:text-rose-200"
+                        >
+                          <X className="h-3 w-3" /> Clear
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </Card>
 
@@ -1166,36 +1341,55 @@ export function UserWorkspace({ section }: { section: UserSection }) {
               <p className="py-6 text-center text-sm text-slate-400">No items match those filters.</p>
             ) : (
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {pagedCatalog.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-950/65 p-3.5"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      {item.url && !item.url.endsWith(".webm") && (
-                        <img
-                          src={item.url}
-                          alt={item.title}
-                          className="h-11 w-11 shrink-0 rounded-xl bg-slate-900 object-cover"
-                        />
-                      )}
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-semibold text-white">{item.title}</div>
-                        <div className="truncate text-[11px] text-slate-400">
-                          {item.type} · {item.category} · {item.points_required === 0 ? "Free" : `${item.points_required} pts`}
+                {pagedCatalog.map((item) => {
+                  const fieldMap: Record<string, keyof Customizations> = {
+                    decoration: "avatar_decoration",
+                    banner: "banner_theme",
+                    nameplate: "nameplate_theme",
+                    effect: "profile_effect_url",
+                  };
+                  const slotField = fieldMap[item.type] || "avatar_decoration";
+                  const currentVal = user.customizations[slotField];
+                  const isEquipped = Boolean(currentVal && (currentVal === item.url || currentVal === item.id));
+                  return (
+                    <div
+                      key={item.id}
+                      className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 ${
+                        isEquipped
+                          ? "border-emerald-400/40 bg-emerald-500/10"
+                          : "border-white/10 bg-slate-950/65"
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        {item.url && (
+                          <MediaThumb
+                            url={item.url}
+                            alt={item.title}
+                            className="h-11 w-11 shrink-0 rounded-xl bg-slate-900 object-cover"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-semibold text-white">{item.title}</div>
+                          <div className="truncate text-[11px] text-slate-400">
+                            {item.type} · {item.category} · {item.points_required === 0 ? "Free" : `${item.points_required} pts`}
+                          </div>
                         </div>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => handleEquipCustomization(item)}
+                        className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold ${
+                          isEquipped
+                            ? "border border-emerald-400/35 bg-emerald-500/20 text-emerald-200"
+                            : "bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/35"
+                        }`}
+                      >
+                        <Sparkles className="mr-1 inline h-3.5 w-3.5" />
+                        {isEquipped ? "Equipped" : "Equip"}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleEquipCustomization(item)}
-                      className="shrink-0 rounded-xl bg-indigo-500/20 px-3 py-1.5 text-xs font-semibold text-indigo-200 hover:bg-indigo-500/35"
-                    >
-                      <Sparkles className="mr-1 inline h-3.5 w-3.5" />
-                      Equip
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -1230,7 +1424,16 @@ export function UserWorkspace({ section }: { section: UserSection }) {
                         #{entry.rank}
                       </span>
                       {entry.avatar_url && (
-                        <img src={entry.avatar_url} alt={entry.username} className="h-8 w-8 rounded-full object-cover" />
+                        <div className="relative h-8 w-8 shrink-0">
+                          <img src={entry.avatar_url} alt={entry.username} className="h-8 w-8 rounded-full object-cover" />
+                          {entry.customizations?.avatar_decoration && (
+                            <MediaThumb
+                              url={entry.customizations.avatar_decoration}
+                              alt="Decoration"
+                              className="pointer-events-none absolute -inset-1 h-10 w-10 object-contain"
+                            />
+                          )}
+                        </div>
                       )}
                       <div>
                         <div className="font-semibold text-white">{entry.username}</div>
@@ -1239,7 +1442,7 @@ export function UserWorkspace({ section }: { section: UserSection }) {
                     </div>
                     <div className="flex items-center gap-2 font-bold text-amber-300">
                       <Trophy className="h-3.5 w-3.5" />
-                      {entry.display_points || entry.points.toLocaleString()}
+                      {entry.display_points || (entry.total_points ?? entry.points ?? 0).toLocaleString()}
                     </div>
                   </div>
                 ))}
@@ -1268,7 +1471,9 @@ export function UserWorkspace({ section }: { section: UserSection }) {
                       className="flex items-center justify-between rounded-lg border border-white/10 bg-slate-950/60 px-3 py-2"
                     >
                       <span className="text-slate-300">{k.replace(/_/g, " ")}</span>
-                      <span className="font-semibold text-amber-300">{String(v)}</span>
+                      <span className="font-semibold text-amber-300">
+                        {typeof v === "object" && v !== null ? JSON.stringify(v) : String(v)}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -1302,8 +1507,8 @@ export function UserWorkspace({ section }: { section: UserSection }) {
                 <option value="announcement">Announcement</option>
                 <option value="update">Update</option>
                 <option value="maintenance">Maintenance</option>
-                <option value="event">Event</option>
-                <option value="general">General</option>
+                <option value="feature">Feature</option>
+                <option value="release">Release</option>
               </select>
             </div>
 

@@ -240,7 +240,7 @@ export interface PointsSummary {
   tier: string;
   streak: number;
   longest_streak: number;
-  rank: number;
+  rank?: number | null;
   bonus_tag?: { text: string; color?: string; label?: string };
   badges?: PointsBadge[];
   breakdown?: {
@@ -261,7 +261,9 @@ export interface LeaderboardEntry {
   user_id: number;
   username: string;
   avatar_url?: string | null;
-  points: number;
+  points?: number;
+  total_points?: number;
+  real_points?: number;
   display_points: string;
   is_infinite: BoolFlag;
   tier: string;
@@ -269,6 +271,8 @@ export interface LeaderboardEntry {
   is_admin: BoolFlag;
   is_super_admin: BoolFlag;
   is_owner: BoolFlag;
+  customizations?: Customizations;
+  badges?: PointsBadge[];
 }
 
 export interface NotificationItem {
@@ -281,13 +285,13 @@ export interface NotificationItem {
 }
 
 export interface NotificationPreferences {
-  notify_on_reply: boolean;
-  notify_on_vote: boolean;
-  notify_on_mention: boolean;
-  notify_on_announcement: boolean;
-  notify_on_recent_comment: boolean;
-  notify_on_comment_delete: boolean;
-  notify_on_mod_action: boolean;
+  notify_on_reply: boolean | BoolFlag;
+  notify_on_vote: boolean | BoolFlag;
+  notify_on_mention: boolean | BoolFlag;
+  notify_on_announcement: boolean | BoolFlag;
+  notify_on_recent_comment: boolean | BoolFlag;
+  notify_on_comment_delete: boolean | BoolFlag;
+  notify_on_mod_action: boolean | BoolFlag;
 }
 
 export interface AnnouncementItem {

@@ -62,10 +62,10 @@ export function ModerationWorkspace({ section }: { section: ModSection }) {
       page: String(commentsPage),
       limit: String(commentsLimit),
     });
-    if (commentQuery.trim()) qs.set("q", commentQuery.trim());
+    if (commentQuery.trim()) qs.set("search", commentQuery.trim());
     if (commentTracker) qs.set("tracker", commentTracker);
     if (commentUserFilter.trim()) qs.set("user_id", commentUserFilter.trim());
-    if (deletedOnlyFilter) qs.set("deleted_only", deletedOnlyFilter);
+    if (deletedOnlyFilter) qs.set("deleted", deletedOnlyFilter);
 
     try {
       const res = await apiFetch<{ comments: CommentItem[]; total: number }>(
