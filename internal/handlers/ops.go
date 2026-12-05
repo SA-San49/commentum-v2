@@ -194,6 +194,20 @@ func (h *OpsHandler) CreateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if actor, hasActor := middleware.UserFromContext(r.Context()); hasActor {
+		if req.OwnerUserID == nil || *req.OwnerUserID == 0 {
+			uid := actor.ID
+			req.OwnerUserID = &uid
+		} else if actor.Role != "owner" && *req.OwnerUserID != actor.ID {
+			if targetOwner, oerr := db.GetUserProfile(r.Context(), h.pool, *req.OwnerUserID); oerr == nil {
+				if !db.CanModerate(actor.Role, targetOwner.Role) {
+					writeError(w, http.StatusForbidden, "cannot assign app ownership to equal or higher role")
+					return
+				}
+			}
+		}
+	}
+
 	apiToken, err := auth.GeneratePrefixedToken("cmt_", 24)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate api_token")

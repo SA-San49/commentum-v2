@@ -27,6 +27,8 @@ import (
 	"commentum/internal/notify"
 	"commentum/internal/providers"
 	"commentum/internal/translate"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type seededUser struct {
@@ -39,22 +41,88 @@ type seededUser struct {
 	Session   int64
 }
 
-func TestE2E_AllRolesFeaturesAndSecurity(t *testing.T) {
+type e2eEnv struct {
+	t               *testing.T
+	ctx             context.Context
+	cancel          context.CancelFunc
+	pool            *pgxpool.Pool
+	srv             *httptest.Server
+	jwtSecret       []byte
+	defaultClient   *db.Client
+	defaultAPIToken string
+	discordPriv     ed25519.PrivateKey
+	usersByKey      map[string]*seededUser
+	appA            *db.Client
+	appB            *db.Client
+	appAToken       string
+	appBToken       string
+}
+
+func (e *e2eEnv) close() {
+	e.srv.Close()
+	e.pool.Close()
+	e.cancel()
+}
+
+func (e *e2eEnv) doReq(method, path, jwtTok, apiTok string, body any) (int, []byte) {
+	e.t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, e.srv.URL+path, rd)
+	if err != nil {
+		e.t.Fatalf("new req %s %s: %v", method, path, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if apiTok != "" {
+		req.Header.Set("X-Api-Token", apiTok)
+	}
+	if jwtTok != "" {
+		req.Header.Set("Authorization", "Bearer "+jwtTok)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatalf("do req %s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw
+}
+
+func (e *e2eEnv) mintSessionFor(uID int64, clientID int64) (string, string, int64) {
+	refreshTok, _ := auth.GenerateShortToken("cmtr_", 24)
+	sess, serr := db.CreateSession(e.ctx, e.pool, uID, clientID, auth.HashToken(refreshTok), time.Now().Add(24*time.Hour))
+	if serr != nil {
+		e.t.Fatalf("CreateSession user %d: %v", uID, serr)
+	}
+	tok, terr := auth.SignJWT(e.jwtSecret, auth.Claims{
+		UserID:     uID,
+		ClientID:   clientID,
+		SessionNum: sess.SessionNum,
+		ExpiresAt:  time.Now().Add(time.Hour).Unix(),
+	})
+	if terr != nil {
+		e.t.Fatalf("SignJWT user %d: %v", uID, terr)
+	}
+	return tok, refreshTok, sess.SessionNum
+}
+
+func newE2EEnv(t *testing.T) *e2eEnv {
+	t.Helper()
 	dbURL := strings.TrimSpace(os.Getenv("COMMENTUM_E2E_DB"))
 	if dbURL == "" {
 		t.Skip("COMMENTUM_E2E_DB not set; skipping live PostgreSQL E2E & security suite")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
-	defer cancel()
-
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	pool, err := db.Connect(ctx, dbURL)
 	if err != nil {
+		cancel()
 		t.Fatalf("connect test DB: %v", err)
 	}
-	defer pool.Close()
 
-	// Reset isolated test database cleanly
 	_, err = pool.Exec(ctx, `
 		TRUNCATE TABLE
 			moderation_logs, reports, comment_edits, comment_votes, comments,
@@ -68,6 +136,8 @@ func TestE2E_AllRolesFeaturesAndSecurity(t *testing.T) {
 		CASCADE;
 	`)
 	if err != nil {
+		pool.Close()
+		cancel()
 		t.Fatalf("truncate test DB: %v", err)
 	}
 
@@ -77,34 +147,46 @@ func TestE2E_AllRolesFeaturesAndSecurity(t *testing.T) {
 
 	defaultClient, err := db.EnsureDefaultClient(ctx, pool, defaultAPIToken)
 	if err != nil {
+		pool.Close()
+		cancel()
 		t.Fatalf("EnsureDefaultClient: %v", err)
 	}
 
-	// Generate real Ed25519 keypair for Discord webhook signature tests
 	discordPub, discordPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
+		pool.Close()
+		cancel()
 		t.Fatalf("ed25519 keygen: %v", err)
 	}
 
 	cfg := &config.Config{
-		Port:                 "0",
-		DatabaseURL:          dbURL,
-		JWTSecret:            jwtSecret,
-		EncryptionKey:        []byte("e2e-test-enc-key-0123456789abcdef"),
-		JWTTTL:               60 * time.Minute,
-		RefreshTTL:           7 * 24 * time.Hour,
-		APIToken:             defaultAPIToken,
-		DiscordEnabled:       true,
-		DiscordPublicKey:     hex.EncodeToString(discordPub),
-		DiscordBotToken:      "", // avoid outbound calls to discord.com in offline E2E
-		DiscordClientID:      "1464283126510387488",
-		BackupToken:          backupToken,
-		MediaAutoMapEnabled:  false,
+		Port:                "0",
+		DatabaseURL:         dbURL,
+		JWTSecret:           jwtSecret,
+		EncryptionKey:       []byte("e2e-test-enc-key-0123456789abcdef"),
+		JWTTTL:              60 * time.Minute,
+		RefreshTTL:          7 * 24 * time.Hour,
+		APIToken:            defaultAPIToken,
+		AniListClientID:     "e2e_al_id",
+		MALClientID:         "e2e_mal_id",
+		SimklClientID:       "e2e_simkl_id",
+		DiscordEnabled:      true,
+		DiscordPublicKey:    hex.EncodeToString(discordPub),
+		DiscordBotToken:     "",
+		DiscordClientID:     "1464283126510387488",
+		BackupToken:         backupToken,
+		MediaAutoMapEnabled: false,
 	}
 
 	settings := db.NewSettingsStore(pool)
 	verifier := providers.NewVerifier("")
-	oauthSvc := providers.NewOAuthService(providers.OAuthConfig{StateSecret: jwtSecret})
+	oauthSvc := providers.NewOAuthService(providers.OAuthConfig{
+		StateSecret:     jwtSecret,
+		AniListClientID: cfg.AniListClientID,
+		MALClientID:     cfg.MALClientID,
+		SimklClientID:   cfg.SimklClientID,
+		DiscordClientID: cfg.DiscordClientID,
+	})
 	rateLimiter := middleware.NewClientRateLimiter()
 	translator := translate.New()
 	notifier := notify.NewService(pool, cfg)
@@ -165,6 +247,7 @@ func TestE2E_AllRolesFeaturesAndSecurity(t *testing.T) {
 	mux.Handle("PATCH /v1/comments/{id}", chain(commentsH.Edit, requireClient, requireAuth))
 	mux.Handle("GET /v1/comments/{id}/edits", chain(commentsH.Edits, requireClient, optionalAuth))
 	mux.Handle("GET /v1/comments/{id}/replies", chain(commentsH.Replies, requireClient, optionalAuth))
+	mux.Handle("POST /v1/comments/{id}/translate", chain(commentsH.Translate, requireClient, requireAuth))
 	mux.Handle("DELETE /v1/comments/{id}", chain(commentsH.Delete, requireClient, requireAuth))
 	mux.Handle("PUT /v1/comments/{id}/vote", chain(commentsH.Vote, requireClient, requireAuth))
 
@@ -247,58 +330,22 @@ func TestE2E_AllRolesFeaturesAndSecurity(t *testing.T) {
 	mux.Handle("POST /v1/ops/media-mappings", chain(opsH.UpsertMediaMappings, requireClient, requireAuth, requireAdmin))
 	mux.HandleFunc("GET /v1/ops/backup/comments", opsH.BackupCommentsCSV)
 
-	srv := httptest.NewServer(middleware.CORS(mux))
-	defer srv.Close()
-
-	// Helper HTTP caller
-	doReq := func(method, path, jwtTok, apiTok string, body any) (int, []byte) {
-		t.Helper()
-		var rd io.Reader
-		if body != nil {
-			b, _ := json.Marshal(body)
-			rd = bytes.NewReader(b)
-		}
-		req, err := http.NewRequest(method, srv.URL+path, rd)
-		if err != nil {
-			t.Fatalf("new req %s %s: %v", method, path, err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if apiTok != "" {
-			req.Header.Set("X-Api-Token", apiTok)
-		}
-		if jwtTok != "" {
-			req.Header.Set("Authorization", "Bearer "+jwtTok)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("do req %s %s: %v", method, path, err)
-		}
-		defer resp.Body.Close()
-		raw, _ := io.ReadAll(resp.Body)
-		return resp.StatusCode, raw
+	env := &e2eEnv{
+		t:               t,
+		ctx:             ctx,
+		cancel:          cancel,
+		pool:            pool,
+		srv:             httptest.NewServer(middleware.CORS(mux)),
+		jwtSecret:       jwtSecret,
+		defaultClient:   defaultClient,
+		defaultAPIToken: defaultAPIToken,
+		discordPriv:     discordPriv,
+		usersByKey:      make(map[string]*seededUser),
+		appAToken:       "cmt_e2e_app_a_secret_token_999",
+		appBToken:       "cmt_e2e_app_b_secret_token_888",
 	}
 
-	mintSessionFor := func(uID int64, clientID int64) (string, string, int64) {
-		refreshTok, _ := auth.GenerateShortToken("cmtr_", 24)
-		sess, serr := db.CreateSession(ctx, pool, uID, clientID, auth.HashToken(refreshTok), time.Now().Add(24*time.Hour))
-		if serr != nil {
-			t.Fatalf("CreateSession user %d: %v", uID, serr)
-		}
-		tok, terr := auth.SignJWT(jwtSecret, auth.Claims{
-			UserID:     uID,
-			ClientID:   clientID,
-			SessionNum: sess.SessionNum,
-			ExpiresAt:  time.Now().Add(time.Hour).Unix(),
-		})
-		if terr != nil {
-			t.Fatalf("SignJWT user %d: %v", uID, terr)
-		}
-		return tok, refreshTok, sess.SessionNum
-	}
-
-	// 1. Seed 2 users for EVERY role (12 users total) with tracker + Discord + direct JWTs
 	roles := []string{"user", "app_owner", "moderator", "admin", "super_admin", "owner"}
-	usersByKey := make(map[string]*seededUser)
 	idx := 100
 	for _, role := range roles {
 		for n := 1; n <= 2; n++ {
@@ -313,6 +360,7 @@ func TestE2E_AllRolesFeaturesAndSecurity(t *testing.T) {
 				RETURNING id
 			`, uname, "https://example.com/avatar.png", role).Scan(&uid)
 			if err != nil {
+				env.close()
 				t.Fatalf("insert user %s: %v", key, err)
 			}
 			_, err = pool.Exec(ctx, `
@@ -320,20 +368,91 @@ func TestE2E_AllRolesFeaturesAndSecurity(t *testing.T) {
 				VALUES ($1, 'anilist', $2, $3, TRUE)
 			`, uid, strconv.Itoa(idx), uname)
 			if err != nil {
+				env.close()
 				t.Fatalf("insert primary provider %s: %v", key, err)
 			}
-			if _, err := db.LinkDiscordAccount(ctx, pool, uid, discID, uname+"_disc", "https://example.com/d.png"); err != nil {
+			if _, err := pool.Exec(ctx, `
+				INSERT INTO discord_links (discord_user_id, user_id, discord_username, discord_avatar)
+				VALUES ($1, $2, $3, 'https://example.com/d.png')
+			`, discID, uid, uname+"_disc"); err != nil {
+				env.close()
 				t.Fatalf("link discord %s: %v", key, err)
 			}
-			tok, ref, snum := mintSessionFor(uid, defaultClient.ID)
-			usersByKey[key] = &seededUser{
+			tok, ref, snum := env.mintSessionFor(uid, defaultClient.ID)
+			env.usersByKey[key] = &seededUser{
 				ID: uid, Username: uname, Role: role, DiscordID: discID,
 				JWT: tok, Refresh: ref, Session: snum,
 			}
 		}
 	}
 
-	// Give user_1_1 secondary MAL provider so we can test unlinking primary vs secondary
+	user1 := env.usersByKey["user_1"]
+	appOwner1 := env.usersByKey["app_owner_1"]
+	appOwner2 := env.usersByKey["app_owner_2"]
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO user_providers (user_id, provider, provider_user_id, provider_username, is_primary)
+		VALUES ($1, 'mal', '888001', 'user1_mal', FALSE)
+	`, user1.ID); err != nil {
+		env.close()
+		t.Fatalf("insert secondary MAL: %v", err)
+	}
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO customizations_catalog (id, type, title, category, url, points_required, is_active, display_order) VALUES
+		('dec_free_1', 'decoration', 'Cherry Halo', 'Seasonal', 'https://cdn.example.com/dec1.png', 0, TRUE, 1),
+		('ban_paid_1', 'banner', 'Neon City', 'Cyber', 'https://cdn.example.com/ban1.png', 50, TRUE, 2),
+		('np_free_1', 'nameplate', 'Ocean Wave', 'Nature', 'https://cdn.example.com/np1.png', 0, TRUE, 3),
+		('eff_free_1', 'effect', 'Sakura Petals', 'Motion', 'https://cdn.example.com/eff1.webm', 0, TRUE, 4)
+	`); err != nil {
+		env.close()
+		t.Fatalf("seed customizations: %v", err)
+	}
+
+	appA, err := db.CreateAppByAdmin(ctx, pool, db.CreateAppParams{
+		OwnerUserID: &appOwner1.ID, Name: "Alpha App", Slug: "alpha-app",
+		Platform: "android", APIToken: env.appAToken, RateLimitRPM: 500,
+	})
+	if err != nil {
+		env.close()
+		t.Fatalf("create appA: %v", err)
+	}
+	appB, err := db.CreateAppByAdmin(ctx, pool, db.CreateAppParams{
+		OwnerUserID: &appOwner2.ID, Name: "Beta App", Slug: "beta-app",
+		Platform: "web", APIToken: env.appBToken, RateLimitRPM: 500,
+	})
+	if err != nil {
+		env.close()
+		t.Fatalf("create appB: %v", err)
+	}
+	env.appA = appA
+	env.appB = appB
+	if _, err := db.SaveDiscordGuildAppSetup(ctx, pool, "999001", "Test Guild", &appA.ID, "777001", "777002", "777003", "777004"); err != nil {
+		env.close()
+		t.Fatalf("SaveDiscordGuildAppSetup: %v", err)
+	}
+	return env
+}
+
+func TestE2E_AllRolesFeaturesAndSecurity(t *testing.T) {
+	env := newE2EEnv(t)
+	defer env.close()
+
+	_ = env.ctx
+	pool := env.pool
+	srv := env.srv
+	jwtSecret := env.jwtSecret
+	defaultClient := env.defaultClient
+	defaultAPIToken := env.defaultAPIToken
+	discordPriv := env.discordPriv
+	usersByKey := env.usersByKey
+	appA := env.appA
+	appB := env.appB
+	appAToken := env.appAToken
+	appBToken := env.appBToken
+	doReq := env.doReq
+	mintSessionFor := env.mintSessionFor
+
 	user1 := usersByKey["user_1"]
 	user2 := usersByKey["user_2"]
 	appOwner1 := usersByKey["app_owner_1"]
@@ -342,47 +461,7 @@ func TestE2E_AllRolesFeaturesAndSecurity(t *testing.T) {
 	admin1 := usersByKey["admin_1"]
 	super1 := usersByKey["super_admin_1"]
 	owner1 := usersByKey["owner_1"]
-
-	_, err = pool.Exec(ctx, `
-		INSERT INTO user_providers (user_id, provider, provider_user_id, provider_username, is_primary)
-		VALUES ($1, 'mal', '888001', 'user1_mal', FALSE)
-	`, user1.ID)
-	if err != nil {
-		t.Fatalf("insert secondary MAL: %v", err)
-	}
-
-	// Seed Customizations catalog
-	_, err = pool.Exec(ctx, `
-		INSERT INTO customizations_catalog (id, type, title, category, url, points_required, is_active, display_order) VALUES
-		('dec_free_1', 'decoration', 'Cherry Halo', 'Seasonal', 'https://cdn.example.com/dec1.png', 0, TRUE, 1),
-		('ban_paid_1', 'banner', 'Neon City', 'Cyber', 'https://cdn.example.com/ban1.png', 50, TRUE, 2),
-		('np_free_1', 'nameplate', 'Ocean Wave', 'Nature', 'https://cdn.example.com/np1.png', 0, TRUE, 3),
-		('eff_free_1', 'effect', 'Sakura Petals', 'Motion', 'https://cdn.example.com/eff1.webm', 0, TRUE, 4)
-	`)
-	if err != nil {
-		t.Fatalf("seed customizations: %v", err)
-	}
-
-	// Seed 2 developer apps (one owned by app_owner_1, one by app_owner_2) + 1 Discord server config
-	appAToken := "cmt_e2e_app_a_secret_token_999"
-	appBToken := "cmt_e2e_app_b_secret_token_888"
-	appA, err := db.CreateAppByAdmin(ctx, pool, db.CreateAppParams{
-		OwnerUserID: &appOwner1.ID, Name: "Alpha App", Slug: "alpha-app",
-		Platform: "android", APIToken: appAToken, RateLimitRPM: 500,
-	})
-	if err != nil {
-		t.Fatalf("create appA: %v", err)
-	}
-	appB, err := db.CreateAppByAdmin(ctx, pool, db.CreateAppParams{
-		OwnerUserID: &appOwner2.ID, Name: "Beta App", Slug: "beta-app",
-		Platform: "web", APIToken: appBToken, RateLimitRPM: 500,
-	})
-	if err != nil {
-		t.Fatalf("create appB: %v", err)
-	}
-	if _, err := db.SaveDiscordGuildAppSetup(ctx, pool, "999001", "Test Guild", &appA.ID, "777001", "777002", "777003", "777004"); err != nil {
-		t.Fatalf("SaveDiscordGuildAppSetup: %v", err)
-	}
+	_ = pool
 
 	// 2. Verify Health & OpenAPI Spec
 	if code, _ := doReq("GET", "/health", "", "", nil); code != 200 {
@@ -864,4 +943,287 @@ func TestE2E_AllRolesFeaturesAndSecurity(t *testing.T) {
 	slashCmd("purge", admin1.DiscordID, map[string]any{"name": "user_id", "value": user2.ID}, map[string]any{"name": "reason", "value": "dry-run"}, map[string]any{"name": "confirm", "value": false})
 	slashCmd("notifications", super1.DiscordID, map[string]any{"name": "action", "value": "status"})
 	slashCmd("sysconfig", super1.DiscordID, map[string]any{"name": "action", "value": "view"})
+}
+
+func TestE2E_RemainingEndpoints(t *testing.T) {
+	env := newE2EEnv(t)
+	defer env.close()
+
+	doReq := env.doReq
+	tok := env.defaultAPIToken
+	user1 := env.usersByKey["user_1"]
+	user2 := env.usersByKey["user_2"]
+	appOwner1 := env.usersByKey["app_owner_1"]
+	appOwner2 := env.usersByKey["app_owner_2"]
+	mod1 := env.usersByKey["moderator_1"]
+	admin1 := env.usersByKey["admin_1"]
+	super1 := env.usersByKey["super_admin_1"]
+
+	// 1. Media Mappings & Cross-Tracker Resolve
+	if code, body := doReq("POST", "/v1/ops/media-mappings", admin1.JWT, tok, map[string]any{
+		"mappings": []map[string]any{
+			{"canonical_key": "anime:21", "tracker": "anilist", "external_id": "21"},
+			{"canonical_key": "anime:21", "tracker": "mal", "external_id": "21"},
+			{"canonical_key": "anime:21", "tracker": "simkl", "external_id": "555"},
+		},
+	}); code != 200 {
+		t.Fatalf("upsert media mappings expected 200, got %d: %s", code, string(body))
+	}
+	if code, body := doReq("GET", "/v1/media/simkl/555/resolve", "", tok, nil); code != 200 || !strings.Contains(string(body), `"anilist":"21"`) {
+		t.Fatalf("media resolve expected anilist:21, got %d: %s", code, string(body))
+	}
+
+	// 2. Comments: Edits history, Replies pagination, Translate, Unpin, Downvote & Remove
+	_, rootRaw := doReq("POST", "/v1/comments", user1.JWT, tok, map[string]any{
+		"tracker": "anilist", "media_id": "21", "content": "Initial comment text",
+	})
+	var rootResp struct {
+		Comment db.Comment `json:"comment"`
+	}
+	_ = json.Unmarshal(rootRaw, &rootResp)
+	rootID := rootResp.Comment.ID
+
+	// Edit twice -> check /edits
+	doReq("PATCH", fmt.Sprintf("/v1/comments/%d", rootID), user1.JWT, tok, map[string]any{"content": "Second version text"})
+	doReq("PATCH", fmt.Sprintf("/v1/comments/%d", rootID), user1.JWT, tok, map[string]any{"content": "Third version text"})
+	if code, body := doReq("GET", fmt.Sprintf("/v1/comments/%d/edits", rootID), "", tok, nil); code != 200 || !strings.Contains(string(body), "Initial comment text") || !strings.Contains(string(body), "Second version text") {
+		t.Fatalf("GET /edits expected prior versions, got %d: %s", code, string(body))
+	}
+
+	// Create 2 replies -> check /replies
+	doReq("POST", "/v1/comments", user2.JWT, tok, map[string]any{"tracker": "mal", "media_id": "21", "parent_id": rootID, "content": "Reply one"})
+	doReq("POST", "/v1/comments", user1.JWT, tok, map[string]any{"tracker": "simkl", "media_id": "555", "parent_id": rootID, "content": "Reply two"})
+	if code, body := doReq("GET", fmt.Sprintf("/v1/comments/%d/replies?sort=oldest&page=1&limit=10", rootID), "", tok, nil); code != 200 || !strings.Contains(string(body), "Reply one") || !strings.Contains(string(body), "Reply two") {
+		t.Fatalf("GET /replies expected both cross-tracker replies, got %d: %s", code, string(body))
+	}
+
+	// Translate endpoint (non-English -> 200 or 503 if outbound translate blocked)
+	if code, _ := doReq("POST", fmt.Sprintf("/v1/comments/%d/translate", rootID), user2.JWT, tok, map[string]any{"target_language": "es"}); code != 200 && code != 503 {
+		t.Fatalf("POST /translate unexpected status %d", code)
+	}
+
+	// Pin + Unpin
+	if code, _ := doReq("POST", fmt.Sprintf("/v1/comments/%d/pin", rootID), mod1.JWT, tok, map[string]any{"reason": "pin"}); code != 200 {
+		t.Fatalf("pin expected 200, got %d", code)
+	}
+	if code, body := doReq("DELETE", fmt.Sprintf("/v1/comments/%d/pin", rootID), mod1.JWT, tok, map[string]any{"reason": "unpin"}); code != 200 || !strings.Contains(string(body), `"pinned":0`) {
+		t.Fatalf("DELETE /pin expected pinned=0, got %d: %s", code, string(body))
+	}
+
+	// Downvote & Remove vote
+	if code, body := doReq("PUT", fmt.Sprintf("/v1/comments/%d/vote", rootID), user2.JWT, tok, map[string]any{"vote": "downvote"}); code != 200 || !strings.Contains(string(body), `"vote_score":-1`) {
+		t.Fatalf("downvote expected -1, got %d: %s", code, string(body))
+	}
+	if code, body := doReq("PUT", fmt.Sprintf("/v1/comments/%d/vote", rootID), user2.JWT, tok, map[string]any{"vote": "remove"}); code != 200 || !strings.Contains(string(body), `"vote_score":0`) {
+		t.Fatalf("remove vote expected 0, got %d: %s", code, string(body))
+	}
+
+	// 3. Reports Queue + Moderation Logs + Users Directory + Warn/Unwarn + Mute/Unmute
+	doReq("POST", fmt.Sprintf("/v1/comments/%d/report", rootID), user2.JWT, tok, map[string]any{"reason": "other", "notes": "queue test"})
+	if code, body := doReq("GET", "/v1/reports?status=pending", mod1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), "queue test") {
+		t.Fatalf("GET /reports expected pending report, got %d: %s", code, string(body))
+	}
+
+	// Warn & Unwarn
+	if code, body := doReq("POST", fmt.Sprintf("/v1/users/%d/warn", user2.ID), mod1.JWT, tok, map[string]any{"reason": "first warn"}); code != 200 || !strings.Contains(string(body), `"warnings_count":1`) {
+		t.Fatalf("POST /warn expected warnings_count=1, got %d: %s", code, string(body))
+	}
+	if code, body := doReq("POST", fmt.Sprintf("/v1/users/%d/unwarn", user2.ID), mod1.JWT, tok, map[string]any{"reason": "clear warn"}); code != 200 || !strings.Contains(string(body), `"warnings_count":0`) {
+		t.Fatalf("POST /unwarn expected warnings_count=0, got %d: %s", code, string(body))
+	}
+
+	// Mute -> blocked 403 -> Unmute -> allowed 201
+	if code, body := doReq("POST", fmt.Sprintf("/v1/users/%d/mute", user2.ID), mod1.JWT, tok, map[string]any{"duration_hours": 12, "reason": "chill"}); code != 200 || !strings.Contains(string(body), `"muted":1`) {
+		t.Fatalf("POST /mute expected muted=1, got %d: %s", code, string(body))
+	}
+	if code, body := doReq("GET", "/v1/users?q=test_user_2&role=user&muted=true", mod1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), user2.Username) {
+		t.Fatalf("GET /v1/users?muted=true expected user2, got %d: %s", code, string(body))
+	}
+	if code, _ := doReq("POST", "/v1/comments", user2.JWT, tok, map[string]any{"tracker": "anilist", "media_id": "21", "content": "muted post"}); code != 403 {
+		t.Fatalf("muted user creating comment must fail 403, got %d", code)
+	}
+	if code, body := doReq("DELETE", fmt.Sprintf("/v1/users/%d/mute", user2.ID), mod1.JWT, tok, map[string]any{"reason": "done"}); code != 200 || !strings.Contains(string(body), `"muted":0`) {
+		t.Fatalf("DELETE /mute expected muted=0, got %d: %s", code, string(body))
+	}
+	if code, _ := doReq("POST", "/v1/comments", user2.JWT, tok, map[string]any{"tracker": "anilist", "media_id": "21", "content": "unmuted post"}); code != 201 {
+		t.Fatalf("unmuted user creating comment expected 201, got %d", code)
+	}
+
+	// Check moderation logs contains warn/unwarn/mute/unmute/pin/unpin
+	if code, body := doReq("GET", fmt.Sprintf("/v1/moderation/logs?user_id=%d", user2.ID), mod1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), `"action":"mute"`) {
+		t.Fatalf("GET /v1/moderation/logs expected mute entry, got %d: %s", code, string(body))
+	}
+
+	// 4. Points Config/User/Refresh/Batch & Customizations Catalog/Batch
+	if code, body := doReq("GET", "/v1/points/config", "", tok, nil); code != 200 || !strings.Contains(string(body), "per_comment") {
+		t.Fatalf("GET /v1/points/config failed: %d: %s", code, string(body))
+	}
+	if code, body := doReq("POST", fmt.Sprintf("/v1/users/%d/points/refresh", user1.ID), mod1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), "display_points") {
+		t.Fatalf("POST /points/refresh failed: %d: %s", code, string(body))
+	}
+	if code, body := doReq("GET", fmt.Sprintf("/v1/users/%d/points", user1.ID), user1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), "tier") {
+		t.Fatalf("GET /users/{id}/points failed: %d: %s", code, string(body))
+	}
+	if code, body := doReq("POST", "/v1/users/points/batch", "", tok, map[string]any{"user_ids": []int64{user1.ID, user2.ID}}); code != 200 || !strings.Contains(string(body), "users") {
+		t.Fatalf("POST /users/points/batch failed: %d: %s", code, string(body))
+	}
+	if code, body := doReq("GET", "/v1/customizations?type=decoration&category=Seasonal&search=Cherry", "", tok, nil); code != 200 || !strings.Contains(string(body), "Cherry Halo") {
+		t.Fatalf("GET /v1/customizations filtered failed: %d: %s", code, string(body))
+	}
+	if code, body := doReq("POST", "/v1/users/customizations/batch", "", tok, map[string]any{"user_ids": []int64{user1.ID, user2.ID}}); code != 200 || !strings.Contains(string(body), "users") {
+		t.Fatalf("POST /users/customizations/batch failed: %d: %s", code, string(body))
+	}
+
+	// 5. Notifications Types, Unread, Mark Read, Mark All Read
+	if code, body := doReq("GET", "/v1/notifications/types", "", tok, nil); code != 200 || !strings.Contains(string(body), "comment_reply") {
+		t.Fatalf("GET /notifications/types failed: %d: %s", code, string(body))
+	}
+	time.Sleep(300 * time.Millisecond)
+	if code, _ := doReq("GET", "/v1/notifications/unread", user1.JWT, tok, nil); code != 200 {
+		t.Fatalf("GET /notifications/unread expected 200, got %d", code)
+	}
+	_, listNotifRaw := doReq("GET", "/v1/notifications", user1.JWT, tok, nil)
+	var listNotif struct {
+		Notifications []struct {
+			ID int64 `json:"id"`
+		} `json:"notifications"`
+	}
+	_ = json.Unmarshal(listNotifRaw, &listNotif)
+	if len(listNotif.Notifications) > 0 {
+		if code, _ := doReq("POST", fmt.Sprintf("/v1/notifications/%d/read", listNotif.Notifications[0].ID), user1.JWT, tok, nil); code != 200 {
+			t.Fatalf("POST /notifications/{id}/read expected 200, got %d", code)
+		}
+	}
+	if code, _ := doReq("POST", "/v1/notifications/read-all", user1.JWT, tok, nil); code != 200 {
+		t.Fatalf("POST /notifications/read-all expected 200, got %d", code)
+	}
+
+	// 6. Announcements Full Lifecycle (Draft -> Patch -> Publish -> List -> Get -> View -> Read -> UnreadCount -> Analytics -> Archive)
+	app1JWT, _, _ := env.mintSessionFor(appOwner1.ID, env.appA.ID)
+	app2JWT, _, _ := env.mintSessionFor(appOwner2.ID, env.appB.ID)
+	code, draftRaw := doReq("POST", "/v1/announcements", app1JWT, env.appAToken, map[string]any{
+		"title": "Draft Notice", "short_description": "Soon", "full_content": "Body v1", "category": "update", "publish": 0,
+	})
+	if code != 201 {
+		t.Fatalf("draft announcement create expected 201, got %d: %s", code, string(draftRaw))
+	}
+	var draftResp struct {
+		Announcement db.Announcement `json:"announcement"`
+	}
+	_ = json.Unmarshal(draftRaw, &draftResp)
+	annID := draftResp.Announcement.ID
+
+	// Cross-app PATCH blocked
+	if code, _ := doReq("PATCH", fmt.Sprintf("/v1/announcements/%d", annID), app2JWT, env.appBToken, map[string]any{"title": "Stolen"}); code != 403 {
+		t.Fatalf("cross-app announcement PATCH must fail 403, got %d", code)
+	}
+	if code, _ := doReq("PATCH", fmt.Sprintf("/v1/announcements/%d", annID), app1JWT, env.appAToken, map[string]any{"title": "Updated Notice"}); code != 200 {
+		t.Fatalf("PATCH announcement expected 200, got %d", code)
+	}
+	if code, _ := doReq("POST", fmt.Sprintf("/v1/announcements/%d/publish", annID), app1JWT, env.appAToken, nil); code != 200 {
+		t.Fatalf("POST /publish expected 200, got %d", code)
+	}
+	user1AppAJWT, _, _ := env.mintSessionFor(user1.ID, env.appA.ID)
+	if code, body := doReq("GET", "/v1/announcements?status=published&category=update", user1AppAJWT, env.appAToken, nil); code != 200 || !strings.Contains(string(body), "Updated Notice") {
+		t.Fatalf("GET /announcements expected published update, got %d: %s", code, string(body))
+	}
+	if code, _ := doReq("GET", fmt.Sprintf("/v1/announcements/%d", annID), user1AppAJWT, env.appAToken, nil); code != 200 {
+		t.Fatalf("GET /announcements/{id} expected 200, got %d", code)
+	}
+	if code, _ := doReq("GET", "/v1/announcements/unread-count", user1AppAJWT, env.appAToken, nil); code != 200 {
+		t.Fatalf("GET /announcements/unread-count expected 200, got %d", code)
+	}
+	if code, _ := doReq("POST", fmt.Sprintf("/v1/announcements/%d/view", annID), user1AppAJWT, env.appAToken, nil); code != 200 {
+		t.Fatalf("POST /announcements/{id}/view expected 200, got %d", code)
+	}
+	if code, _ := doReq("POST", fmt.Sprintf("/v1/announcements/%d/read", annID), user1AppAJWT, env.appAToken, nil); code != 200 {
+		t.Fatalf("POST /announcements/{id}/read expected 200, got %d", code)
+	}
+	if code, body := doReq("GET", fmt.Sprintf("/v1/announcements/%d/analytics", annID), app1JWT, env.appAToken, nil); code != 200 || !strings.Contains(string(body), "read_count") {
+		t.Fatalf("GET /announcements/{id}/analytics expected 200, got %d: %s", code, string(body))
+	}
+	if code, _ := doReq("POST", fmt.Sprintf("/v1/announcements/%d/archive", annID), app1JWT, env.appAToken, nil); code != 200 {
+		t.Fatalf("POST /announcements/{id}/archive expected 200, got %d", code)
+	}
+
+	// 7. Auth OAuth URL, Refresh (with replay check), & Logout (with session revocation check)
+	for _, prov := range []string{"anilist", "mal", "simkl", "discord"} {
+		if code, body := doReq("GET", "/v1/oauth/"+prov+"/url", "", tok, nil); code != 200 || !strings.Contains(string(body), "auth_url") {
+			t.Fatalf("GET /v1/oauth/%s/url expected 200 with auth_url, got %d: %s", prov, code, string(body))
+		}
+	}
+	code, refRaw := doReq("POST", "/v1/auth/refresh", "", tok, map[string]any{"refresh_token": user2.Refresh})
+	if code != 200 || !strings.Contains(string(refRaw), "access_token") {
+		t.Fatalf("POST /v1/auth/refresh expected 200, got %d: %s", code, string(refRaw))
+	}
+	// Old refresh token replay must fail 401
+	if code, _ := doReq("POST", "/v1/auth/refresh", "", tok, map[string]any{"refresh_token": user2.Refresh}); code != 401 {
+		t.Fatalf("replaying rotated refresh_token must fail 401, got %d", code)
+	}
+	var refResp struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(refRaw, &refResp)
+	if code, _ := doReq("POST", "/v1/auth/logout", refResp.AccessToken, tok, nil); code != 200 {
+		t.Fatalf("POST /v1/auth/logout expected 200, got %d", code)
+	}
+	if code, _ := doReq("GET", "/v1/auth/me", refResp.AccessToken, tok, nil); code != 401 {
+		t.Fatalf("logged-out JWT must fail 401, got %d", code)
+	}
+
+	// 8. Role Request + Me + Admin List + Reject, plus Ops Stats, Apps CRUD, Discord Config, & Settings Patch
+	code, roleReqRaw := doReq("POST", "/v1/requests/role", user1.JWT, tok, map[string]any{
+		"requested_role": "moderator", "reason": "Help out", "experience": "2 years",
+	})
+	if code != 201 {
+		t.Fatalf("POST /v1/requests/role expected 201, got %d: %s", code, string(roleReqRaw))
+	}
+	var roleReqResp struct {
+		Request db.AccessRequest `json:"request"`
+	}
+	_ = json.Unmarshal(roleReqRaw, &roleReqResp)
+	if code, body := doReq("GET", "/v1/requests/me", user1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), "Help out") {
+		t.Fatalf("GET /v1/requests/me failed: %d: %s", code, string(body))
+	}
+	if code, body := doReq("GET", "/v1/ops/requests?status=pending&type=role_access", admin1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), "Help out") {
+		t.Fatalf("GET /v1/ops/requests failed: %d: %s", code, string(body))
+	}
+	if code, _ := doReq("POST", fmt.Sprintf("/v1/ops/requests/%d/reject", roleReqResp.Request.ID), admin1.JWT, tok, map[string]any{"notes": "not yet"}); code != 200 {
+		t.Fatalf("POST /ops/requests/{id}/reject failed: %d", code)
+	}
+
+	if code, body := doReq("GET", "/v1/ops/stats", "", tok, nil); code != 200 || !strings.Contains(string(body), "total_users") {
+		t.Fatalf("GET /v1/ops/stats failed: %d: %s", code, string(body))
+	}
+	if code, body := doReq("GET", "/v1/ops/apps", admin1.JWT, "", nil); code != 200 || !strings.Contains(string(body), "api_token") {
+		t.Fatalf("GET /v1/ops/apps failed: %d: %s", code, string(body))
+	}
+	code, createdAppRaw := doReq("POST", "/v1/ops/apps", admin1.JWT, "", map[string]any{
+		"name": "Delta Client", "platform": "desktop", "website_url": "https://example.org", "rate_limit_rpm": 250,
+	})
+	if code != 201 || !strings.Contains(string(createdAppRaw), "api_token") {
+		t.Fatalf("POST /v1/ops/apps expected 201, got %d: %s", code, string(createdAppRaw))
+	}
+	var createdAppResp struct {
+		App db.Client `json:"app"`
+	}
+	_ = json.Unmarshal(createdAppRaw, &createdAppResp)
+	if code, body := doReq("PATCH", fmt.Sprintf("/v1/ops/apps/%d", createdAppResp.App.ID), admin1.JWT, "", map[string]any{
+		"name": "Delta Client Pro", "rate_limit_rpm": 600,
+	}); code != 200 || !strings.Contains(string(body), "Delta Client Pro") {
+		t.Fatalf("PATCH /v1/ops/apps/{id} failed: %d: %s", code, string(body))
+	}
+
+	if code, body := doReq("GET", "/v1/ops/discord", admin1.JWT, tok, nil); code != 200 || !strings.Contains(string(body), "999001") {
+		t.Fatalf("GET /v1/ops/discord failed: %d: %s", code, string(body))
+	}
+	if code, _ := doReq("PATCH", "/v1/ops/discord/999001", admin1.JWT, tok, map[string]any{
+		"enabled": 0, "notification_types": []string{"comment_created", "report_filed"},
+	}); code != 200 {
+		t.Fatalf("PATCH /v1/ops/discord/999001 expected 200, got %d", code)
+	}
+	if code, _ := doReq("PATCH", "/v1/ops/settings", super1.JWT, tok, map[string]any{"max_nesting_level": 8}); code != 200 {
+		t.Fatalf("PATCH /v1/ops/settings expected 200, got %d", code)
+	}
+	_, _ = doReq("PATCH", "/v1/ops/settings", super1.JWT, tok, map[string]any{"max_nesting_level": 5})
 }

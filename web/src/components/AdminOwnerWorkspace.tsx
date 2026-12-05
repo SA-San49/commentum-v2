@@ -646,24 +646,30 @@ export function AdminOwnerWorkspace({ section }: { section: AdminSection }) {
 
   const handleSaveMediaMapping = async (e: React.FormEvent) => {
     e.preventDefault();
+    const al = mapAL.trim();
+    const mal = mapMAL.trim();
+    const simkl = mapSimkl.trim();
+    const anchor = al || mal || simkl;
+    if (!anchor) {
+      setNotice({ type: "error", text: "Provide at least one tracker ID to save a mapping." });
+      return;
+    }
+    const canonicalKey = `${(mapType.trim() || "ANIME").toLowerCase()}:${anchor}`;
+    const mappings = [
+      al ? { canonical_key: canonicalKey, tracker: "anilist", external_id: al } : null,
+      mal ? { canonical_key: canonicalKey, tracker: "mal", external_id: mal } : null,
+      simkl ? { canonical_key: canonicalKey, tracker: "simkl", external_id: simkl } : null,
+    ].filter(Boolean);
+
     try {
       await apiFetch("/v1/ops/media-mappings", {
         method: "POST",
-        body: JSON.stringify({
-          mappings: [
-            {
-              media_type: mapType,
-              anilist_id: mapAL.trim() || undefined,
-              mal_id: mapMAL.trim() || undefined,
-              simkl_id: mapSimkl.trim() || undefined,
-            },
-          ],
-        }),
+        body: JSON.stringify({ mappings }),
       });
       setMapAL("");
       setMapMAL("");
       setMapSimkl("");
-      setNotice({ type: "success", text: "Saved cross-tracker media mapping!" });
+      setNotice({ type: "success", text: `Saved ${mappings.length} cross-tracker media mapping(s)!` });
     } catch (e) {
       setNotice({ type: "error", text: e instanceof Error ? e.message : "Mapping failed" });
     }
