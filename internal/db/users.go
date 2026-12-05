@@ -485,3 +485,63 @@ func isActiveRestriction(startedAt, until *time.Time, now time.Time) bool {
 	}
 	return until == nil || until.After(now)
 }
+
+func ResolveUserIDByTracker(ctx context.Context, pool *pgxpool.Pool, tracker, externalID string) (int64, error) {
+	norm, ok := providers.NormalizeProvider(tracker)
+	if !ok {
+		return 0, providers.ErrUnsupportedProvider
+	}
+	ext := strings.TrimSpace(externalID)
+	if ext == "" {
+		return 0, ErrUserNotFound
+	}
+	var uid int64
+	err := pool.QueryRow(
+		ctx,
+		`SELECT user_id FROM user_providers WHERE provider = $1 AND provider_user_id = $2`,
+		norm, ext,
+	).Scan(&uid)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, ErrUserNotFound
+		}
+		return 0, err
+	}
+	return uid, nil
+}
+
+func ResolveBatchUserIDsByTracker(ctx context.Context, pool *pgxpool.Pool, tracker string, externalIDs []string) (map[string]int64, error) {
+	norm, ok := providers.NormalizeProvider(tracker)
+	if !ok {
+		return nil, providers.ErrUnsupportedProvider
+	}
+	cleaned := make([]string, 0, len(externalIDs))
+	for _, id := range externalIDs {
+		if t := strings.TrimSpace(id); t != "" {
+			cleaned = append(cleaned, t)
+		}
+	}
+	if len(cleaned) == 0 {
+		return map[string]int64{}, nil
+	}
+	rows, err := pool.Query(
+		ctx,
+		`SELECT provider_user_id, user_id FROM user_providers WHERE provider = $1 AND provider_user_id = ANY($2)`,
+		norm, cleaned,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]int64, len(cleaned))
+	for rows.Next() {
+		var ext string
+		var uid int64
+		if err := rows.Scan(&ext, &uid); err != nil {
+			return nil, err
+		}
+		out[ext] = uid
+	}
+	return out, rows.Err()
+}

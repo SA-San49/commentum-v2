@@ -264,7 +264,9 @@ func (h *CustomizationsHandler) Unlock(w http.ResponseWriter, r *http.Request) {
 }
 
 type batchUserIDsRequest struct {
-	UserIDs []int64 `json:"user_ids"`
+	UserIDs     []int64  `json:"user_ids"`
+	Tracker     string   `json:"tracker"`
+	ExternalIDs []string `json:"external_ids"`
 }
 
 func (h *CustomizationsHandler) Batch(w http.ResponseWriter, r *http.Request) {
@@ -273,12 +275,46 @@ func (h *CustomizationsHandler) Batch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
 		return
 	}
+
+	cfg := h.settings.Get(r.Context())
+
+	if strings.TrimSpace(req.Tracker) != "" && len(req.ExternalIDs) > 0 {
+		if len(req.ExternalIDs) > 100 {
+			writeError(w, http.StatusBadRequest, "external_ids must contain at most 100 IDs")
+			return
+		}
+		extMap, err := db.ResolveBatchUserIDsByTracker(r.Context(), h.pool, req.Tracker, req.ExternalIDs)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		uids := make([]int64, 0, len(extMap))
+		for _, uid := range extMap {
+			uids = append(uids, uid)
+		}
+		byUnified := map[int64]db.BatchUserCustomization{}
+		if len(uids) > 0 {
+			byUnified, err = db.GetBatchUserCustomizations(r.Context(), h.pool, uids, cfg.DecorationsEnabled)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to load batch customizations")
+				return
+			}
+		}
+		byExternal := make(map[string]db.BatchUserCustomization, len(extMap))
+		for extID, uid := range extMap {
+			if entry, ok := byUnified[uid]; ok {
+				byExternal[extID] = entry
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "users": byExternal})
+		return
+	}
+
 	if len(req.UserIDs) == 0 || len(req.UserIDs) > 100 {
 		writeError(w, http.StatusBadRequest, "user_ids must contain between 1 and 100 IDs")
 		return
 	}
 
-	cfg := h.settings.Get(r.Context())
 	users, err := db.GetBatchUserCustomizations(r.Context(), h.pool, req.UserIDs, cfg.DecorationsEnabled)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load batch customizations")

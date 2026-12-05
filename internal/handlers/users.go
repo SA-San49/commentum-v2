@@ -10,6 +10,7 @@ import (
 	"commentum/internal/discord"
 	"commentum/internal/middleware"
 	"commentum/internal/notify"
+	"commentum/internal/providers"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -71,10 +72,33 @@ func (h *UsersHandler) ListAdmin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *UsersHandler) Profile(w http.ResponseWriter, r *http.Request) {
-	targetID, err := parsePositiveID(r.PathValue("id"))
+func resolveTargetUserIDParam(r *http.Request, pool *pgxpool.Pool, trackerParam string) (int64, int, string) {
+	rawID := strings.TrimSpace(r.PathValue("id"))
+	rawTracker := strings.TrimSpace(r.URL.Query().Get(trackerParam))
+	if rawTracker != "" {
+		uid, err := db.ResolveUserIDByTracker(r.Context(), pool, rawTracker, rawID)
+		if err != nil {
+			if errors.Is(err, providers.ErrUnsupportedProvider) {
+				return 0, http.StatusBadRequest, err.Error()
+			}
+			if errors.Is(err, db.ErrUserNotFound) {
+				return 0, http.StatusNotFound, err.Error()
+			}
+			return 0, http.StatusInternalServerError, "failed to resolve user"
+		}
+		return uid, 0, ""
+	}
+	targetID, err := parsePositiveID(rawID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid user id")
+		return 0, http.StatusBadRequest, "invalid user id"
+	}
+	return targetID, 0, ""
+}
+
+func (h *UsersHandler) Profile(w http.ResponseWriter, r *http.Request) {
+	targetID, errCode, errMsg := resolveTargetUserIDParam(r, h.pool, "tracker")
+	if errCode != 0 {
+		writeError(w, errCode, errMsg)
 		return
 	}
 
@@ -117,9 +141,9 @@ func (h *UsersHandler) Profile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UsersHandler) Comments(w http.ResponseWriter, r *http.Request) {
-	targetID, err := parsePositiveID(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid user id")
+	targetID, errCode, errMsg := resolveTargetUserIDParam(r, h.pool, "id_tracker")
+	if errCode != 0 {
+		writeError(w, errCode, errMsg)
 		return
 	}
 

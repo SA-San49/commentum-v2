@@ -58,9 +58,9 @@ func (h *PointsHandler) UserPoints(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetID, err := parsePositiveID(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid user id")
+	targetID, errCode, errMsg := resolveTargetUserIDParam(r, h.pool, "tracker")
+	if errCode != 0 {
+		writeError(w, errCode, errMsg)
 		return
 	}
 
@@ -167,9 +167,9 @@ type adjustPointsRequest struct {
 
 func (h *PointsHandler) Adjust(w http.ResponseWriter, r *http.Request) {
 	actor, _ := middleware.UserFromContext(r.Context())
-	targetID, err := parsePositiveID(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid user id")
+	targetID, errCode, errMsg := resolveTargetUserIDParam(r, h.pool, "tracker")
+	if errCode != 0 {
+		writeError(w, errCode, errMsg)
 		return
 	}
 	var req adjustPointsRequest
@@ -195,9 +195,9 @@ func (h *PointsHandler) Adjust(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *PointsHandler) Refresh(w http.ResponseWriter, r *http.Request) {
-	targetID, err := parsePositiveID(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid user id")
+	targetID, errCode, errMsg := resolveTargetUserIDParam(r, h.pool, "tracker")
+	if errCode != 0 {
+		writeError(w, errCode, errMsg)
 		return
 	}
 	summary, err := db.GetUserPoints(r.Context(), h.pool, targetID, true)
