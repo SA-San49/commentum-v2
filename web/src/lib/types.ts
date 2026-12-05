@@ -74,6 +74,15 @@ export interface ClientApp {
   rate_limit_rpm: number;
   allowed_origins: string[];
   token_preview?: string;
+  api_token?: string;
+  comment_count?: number;
+  active_session_count?: number;
+  owner?: {
+    id: number;
+    username: string;
+    avatar_url?: string | null;
+    primary_tracker: string;
+  };
   created_at: string;
   updated_at: string;
 }
@@ -127,6 +136,7 @@ export interface CommentItem {
   upvotes: number;
   downvotes: number;
   vote_score: number;
+  reply_count?: number;
   created_at: string;
   author?: {
     id: number;
@@ -194,6 +204,13 @@ export interface SystemStats {
   muted_users: number;
 }
 
+export interface DantotsuStatus {
+  enabled: boolean;
+  rate_limited: boolean;
+  mapped_comments: number;
+  cached_tokens: number;
+}
+
 export interface CustomizationItem {
   id: string;
   type: "decoration" | "banner" | "nameplate" | "effect" | string;
@@ -239,6 +256,21 @@ export interface PointsSummary {
   };
 }
 
+export interface LeaderboardEntry {
+  rank: number;
+  user_id: number;
+  username: string;
+  avatar_url?: string | null;
+  points: number;
+  display_points: string;
+  is_infinite: BoolFlag;
+  tier: string;
+  is_mod: BoolFlag;
+  is_admin: BoolFlag;
+  is_super_admin: BoolFlag;
+  is_owner: BoolFlag;
+}
+
 export interface NotificationItem {
   id: number;
   type: string;
@@ -246,6 +278,16 @@ export interface NotificationItem {
   body?: string | null;
   is_read: BoolFlag;
   created_at: string;
+}
+
+export interface NotificationPreferences {
+  notify_on_reply: boolean;
+  notify_on_vote: boolean;
+  notify_on_mention: boolean;
+  notify_on_announcement: boolean;
+  notify_on_recent_comment: boolean;
+  notify_on_comment_delete: boolean;
+  notify_on_mod_action: boolean;
 }
 
 export interface AnnouncementItem {
@@ -259,6 +301,7 @@ export interface AnnouncementItem {
   pinned: BoolFlag;
   featured: BoolFlag;
   view_count?: number;
+  is_read?: BoolFlag;
   created_at: string;
   published_at?: string | null;
 }

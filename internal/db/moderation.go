@@ -746,11 +746,21 @@ func ListUsersAdmin(ctx context.Context, pool *pgxpool.Pool, roleFilter, search 
 }
 
 func GetUserComments(ctx context.Context, pool *pgxpool.Pool, targetUserID int64, includeDeleted bool, page, limit int) ([]*Comment, int, error) {
+	return GetUserCommentsFiltered(ctx, pool, targetUserID, includeDeleted, "", "", page, limit)
+}
+
+func GetUserCommentsFiltered(ctx context.Context, pool *pgxpool.Pool, targetUserID int64, includeDeleted bool, tracker, search string, page, limit int) ([]*Comment, int, error) {
+	tracker = strings.ToLower(strings.TrimSpace(tracker))
+	search = strings.TrimSpace(search)
 	var total int
 	err := pool.QueryRow(
 		ctx,
-		`SELECT COUNT(*) FROM comments WHERE user_id = $1 AND ($2 OR deleted_at IS NULL)`,
-		targetUserID, includeDeleted,
+		`SELECT COUNT(*) FROM comments
+		 WHERE user_id = $1
+		   AND ($2 OR deleted_at IS NULL)
+		   AND ($3 = '' OR source_provider = $3)
+		   AND ($4 = '' OR lower(content) LIKE '%' || lower($4) || '%')`,
+		targetUserID, includeDeleted, tracker, search,
 	).Scan(&total)
 	if err != nil {
 		return nil, 0, err
@@ -774,10 +784,13 @@ func GetUserComments(ctx context.Context, pool *pgxpool.Pool, targetUserID int64
 		        NULL::smallint
 		 FROM comments c
 		 JOIN users u ON u.id = c.user_id
-		 WHERE c.user_id = $1 AND ($2 OR c.deleted_at IS NULL)
+		 WHERE c.user_id = $1
+		   AND ($2 OR c.deleted_at IS NULL)
+		   AND ($3 = '' OR c.source_provider = $3)
+		   AND ($4 = '' OR lower(c.content) LIKE '%' || lower($4) || '%')
 		 ORDER BY c.created_at DESC
-		 LIMIT $3 OFFSET $4`,
-		targetUserID, includeDeleted, limit, offset,
+		 LIMIT $5 OFFSET $6`,
+		targetUserID, includeDeleted, tracker, search, limit, offset,
 	)
 	if err != nil {
 		return nil, 0, err

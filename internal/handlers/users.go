@@ -124,10 +124,16 @@ func (h *UsersHandler) Comments(w http.ResponseWriter, r *http.Request) {
 	}
 
 	viewer, hasViewer := middleware.UserFromContext(r.Context())
-	includeDeleted := hasViewer && db.IsStaffRole(viewer.Role)
+	includeDeleted := hasViewer && (viewer.ID == targetID || db.IsStaffRole(viewer.Role))
+	q := r.URL.Query()
+	tracker := strings.TrimSpace(q.Get("tracker"))
+	search := strings.TrimSpace(q.Get("q"))
+	if q.Get("include_deleted") == "false" {
+		includeDeleted = false
+	}
 	page, limit := parsePagination(r, 20, 100)
 
-	comments, total, err := db.GetUserComments(r.Context(), h.pool, targetID, includeDeleted, page, limit)
+	comments, total, err := db.GetUserCommentsFiltered(r.Context(), h.pool, targetID, includeDeleted, tracker, search, page, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load user comments")
 		return

@@ -1,7 +1,16 @@
 "use client";
 
 import React from "react";
-import { Check, Copy, AlertCircle, CheckCircle2 } from "lucide-react";
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Eye,
+  EyeOff,
+} from "lucide-react";
 import type { UserProfile } from "@/lib/types";
 
 export function Card({
@@ -32,6 +41,26 @@ export function Card({
       )}
       {children}
     </section>
+  );
+}
+
+export function PageHeader({
+  title,
+  description,
+  actions,
+}: {
+  title: string;
+  description?: string;
+  actions?: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
+      <div>
+        <h1 className="text-xl font-bold tracking-tight text-white">{title}</h1>
+        {description && <p className="mt-0.5 text-xs text-slate-400">{description}</p>}
+      </div>
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+    </div>
   );
 }
 
@@ -85,6 +114,122 @@ export function CopyBox({ label, value }: { label?: string; value: string }) {
   );
 }
 
+export function SecretTokenField({
+  label = "X-Api-Token",
+  token,
+  fallbackPreview,
+}: {
+  label?: string;
+  token?: string;
+  fallbackPreview?: string;
+}) {
+  const [visible, setVisible] = React.useState(false);
+  const [copied, setCopied] = React.useState(false);
+
+  const hasFull = Boolean(token && token.trim());
+  const masked = hasFull
+    ? `${token!.slice(0, 10)}${"•".repeat(Math.max(12, Math.min(24, token!.length - 10)))}`
+    : fallbackPreview || "Rotate token to generate a key";
+
+  const onCopy = async () => {
+    if (!hasFull) return;
+    await navigator.clipboard.writeText(token!);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <div className="rounded-xl border border-white/10 bg-slate-950/85 p-3">
+      <div className="mb-1 flex items-center justify-between">
+        <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">{label}</span>
+        {!hasFull && (
+          <span className="text-[10px] text-amber-300/80">Preview only — rotate to view full key</span>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <code className="min-w-0 flex-1 overflow-x-auto font-mono text-xs text-emerald-300">
+          {visible && hasFull ? token : masked}
+        </code>
+        {hasFull && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setVisible((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10"
+            >
+              {visible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              {visible ? "Hide" : "Show"}
+            </button>
+            <button
+              type="button"
+              onClick={onCopy}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10"
+            >
+              {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+              {copied ? "Copied" : "Copy"}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function PaginationBar({
+  page,
+  limit,
+  total,
+  onPageChange,
+  onLimitChange,
+}: {
+  page: number;
+  limit: number;
+  total: number;
+  onPageChange: (nextPage: number) => void;
+  onLimitChange?: (nextLimit: number) => void;
+}) {
+  const totalPages = Math.max(1, Math.ceil(total / Math.max(1, limit)));
+  return (
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3 text-xs text-slate-400">
+      <div>
+        Showing page <span className="font-semibold text-white">{page}</span> of{" "}
+        <span className="font-semibold text-white">{totalPages}</span> ({total.toLocaleString()} total)
+      </div>
+      <div className="flex items-center gap-2">
+        {onLimitChange && (
+          <select
+            value={limit}
+            onChange={(e) => onLimitChange(Number(e.target.value))}
+            className="rounded-lg border border-white/10 bg-slate-950 px-2 py-1 text-xs text-white"
+          >
+            {[10, 20, 50, 100].map((n) => (
+              <option key={n} value={n}>
+                {n} / page
+              </option>
+            ))}
+          </select>
+        )}
+        <button
+          type="button"
+          disabled={page <= 1}
+          onClick={() => onPageChange(page - 1)}
+          className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-40"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" /> Prev
+        </button>
+        <button
+          type="button"
+          disabled={page >= totalPages}
+          onClick={() => onPageChange(page + 1)}
+          className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-40"
+        >
+          Next <ChevronRight className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function BannerMessage({
   type,
   message,
@@ -105,7 +250,11 @@ export function BannerMessage({
       }`}
     >
       <div className="flex items-center gap-2.5">
-        {isErr ? <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" /> : <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />}
+        {isErr ? (
+          <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+        ) : (
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+        )}
         <span>{message}</span>
       </div>
       {onClose && (

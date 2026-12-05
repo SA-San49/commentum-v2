@@ -29,6 +29,7 @@ type Client struct {
 	RateLimitRPM   int       `json:"rate_limit_rpm"`
 	AllowedOrigins []string  `json:"allowed_origins"`
 	TokenPreview   string    `json:"token_preview,omitempty"`
+	VisibleToken   string    `json:"api_token,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 
@@ -125,7 +126,9 @@ func ListClientsByOwner(ctx context.Context, pool *pgxpool.Pool, ownerUserID int
 	rows, err := pool.Query(
 		ctx,
 		`SELECT id, owner_user_id, name, slug, description, website_url, icon_url, platform,
-		        secret_prefix, status, rate_limit_rpm, allowed_origins, created_at, updated_at
+		        secret_prefix, status, rate_limit_rpm, allowed_origins, COALESCE(api_token, ''),
+		        CASE WHEN api_token IS NOT NULL AND api_token <> '' THEN left(api_token, 10) || '...' ELSE '' END,
+		        created_at, updated_at
 		 FROM clients
 		 WHERE owner_user_id = $1
 		 ORDER BY created_at DESC`,
@@ -141,7 +144,7 @@ func ListClientsByOwner(ctx context.Context, pool *pgxpool.Pool, ownerUserID int
 		var c Client
 		if err := rows.Scan(
 			&c.ID, &c.OwnerUserID, &c.Name, &c.Slug, &c.Description, &c.WebsiteURL, &c.IconURL, &c.Platform,
-			&c.SecretPrefix, &c.Status, &c.RateLimitRPM, &c.AllowedOrigins, &c.CreatedAt, &c.UpdatedAt,
+			&c.SecretPrefix, &c.Status, &c.RateLimitRPM, &c.AllowedOrigins, &c.VisibleToken, &c.TokenPreview, &c.CreatedAt, &c.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -299,6 +302,7 @@ func ListAllClientsWithOwners(ctx context.Context, pool *pgxpool.Pool, statusFil
 		`SELECT c.id, COALESCE(c.owner_user_id, 0), c.name, c.slug, c.description, c.website_url, c.icon_url, c.platform,
 		        c.secret_prefix, c.status, c.rate_limit_rpm, c.allowed_origins,
 		        CASE WHEN c.api_token IS NOT NULL AND c.api_token <> '' THEN left(c.api_token, 10) || '...' ELSE '' END AS token_preview,
+		        COALESCE(c.api_token, ''),
 		        c.created_at, c.updated_at,
 		        COALESCE(u.username, ''), u.avatar_url, COALESCE(u.role, ''), COALESCE(u.primary_provider, ''),
 		        (SELECT COUNT(*) FROM comments cm WHERE cm.client_id = c.id AND cm.deleted_at IS NULL) AS comment_count,
@@ -323,7 +327,7 @@ func ListAllClientsWithOwners(ctx context.Context, pool *pgxpool.Pool, statusFil
 		var ownerAvatar *string
 		if err := rows.Scan(
 			&e.ID, &e.OwnerUserID, &e.Name, &e.Slug, &e.Description, &e.WebsiteURL, &e.IconURL, &e.Platform,
-			&e.SecretPrefix, &e.Status, &e.RateLimitRPM, &e.AllowedOrigins, &e.TokenPreview, &e.CreatedAt, &e.UpdatedAt,
+			&e.SecretPrefix, &e.Status, &e.RateLimitRPM, &e.AllowedOrigins, &e.TokenPreview, &e.VisibleToken, &e.CreatedAt, &e.UpdatedAt,
 			&ownerName, &ownerAvatar, &ownerRole, &ownerTracker,
 			&e.CommentCount, &e.ActiveSessionCount,
 		); err != nil {

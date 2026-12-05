@@ -89,10 +89,10 @@ func UpdateUserCustomizations(ctx context.Context, pool *pgxpool.Pool, userID in
 	err := pool.QueryRow(
 		ctx,
 		`UPDATE users
-		 SET avatar_decoration  = COALESCE($2, avatar_decoration),
-		     banner_theme       = COALESCE($3, banner_theme),
-		     nameplate_theme    = COALESCE($4, nameplate_theme),
-		     profile_effect_url = COALESCE($5, profile_effect_url)
+		 SET avatar_decoration  = CASE WHEN $2::text IS NULL THEN avatar_decoration WHEN $2::text = '' THEN NULL ELSE $2::text END,
+		     banner_theme       = CASE WHEN $3::text IS NULL THEN banner_theme WHEN $3::text = '' THEN NULL ELSE $3::text END,
+		     nameplate_theme    = CASE WHEN $4::text IS NULL THEN nameplate_theme WHEN $4::text = '' THEN NULL ELSE $4::text END,
+		     profile_effect_url = CASE WHEN $5::text IS NULL THEN profile_effect_url WHEN $5::text = '' THEN NULL ELSE $5::text END
 		 WHERE id = $1
 		 RETURNING avatar_decoration, banner_theme, nameplate_theme, profile_effect_url`,
 		userID, p.AvatarDecoration, p.BannerTheme, p.NameplateTheme, p.ProfileEffectURL,
