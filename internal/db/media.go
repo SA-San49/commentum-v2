@@ -26,23 +26,69 @@ func NormalizeMediaProvider(p string) (string, bool) {
 	}
 }
 
-// FindMediaID returns the unified media.id for (provider, externalID, scope) without creating one.
-func FindMediaID(ctx context.Context, pool *pgxpool.Pool, provider, externalID, scope string) (int64, error) {
+// scopeIsManga reports whether a scope hint refers to manga/novels.
+func scopeIsManga(scope string) bool {
+	l := strings.ToLower(scope)
+	return strings.Contains(l, "manga") || strings.Contains(l, "novel")
+}
+
+// NormalizeScope canonicalises the client-supplied scope hint.
+//
+// For AniList and MAL the scope is only a hint about the KIND of title (anime
+// vs manga), because both share numeric ID spaces. Anime is the default and
+// stored with an empty scope; manga/novel are stored as "manga". Simkl and
+// other providers keep their scope untouched.
+func NormalizeScope(provider, scope string) string {
+	scope = strings.TrimSpace(scope)
+	if provider != "anilist" && provider != "mal" {
+		return scope
+	}
+	if scopeIsManga(scope) {
+		return "manga"
+	}
+	return ""
+}
+
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// findMediaID looks up a media row. For AniList/MAL the scope is used only to
+// pick the kind (anime vs manga), never as an exact filter, so rows stored
+// under legacy scopes (e.g. "anime") are still found. For other providers the
+// scope still has to match exactly.
+func findMediaID(ctx context.Context, q rowQuerier, provider, externalID, scope string) (int64, error) {
 	var mediaID int64
-	err := pool.QueryRow(
+	if provider == "anilist" || provider == "mal" {
+		want := NormalizeScope(provider, scope)
+		err := q.QueryRow(
+			ctx,
+			`SELECT media_id FROM media_providers
+			 WHERE provider = $1 AND external_id = $2
+			   AND ((lower(scope) LIKE '%manga%' OR lower(scope) LIKE '%novel%') = $3)
+			 ORDER BY (scope = $4) DESC, (scope = '') DESC, media_id ASC
+			 LIMIT 1`,
+			provider, externalID, want == "manga", want,
+		).Scan(&mediaID)
+		return mediaID, err
+	}
+	err := q.QueryRow(
 		ctx,
 		`SELECT media_id FROM media_providers WHERE provider = $1 AND external_id = $2 AND scope = $3`,
 		provider, externalID, scope,
 	).Scan(&mediaID)
-	if err != nil {
-		return 0, err
-	}
-	return mediaID, nil
+	return mediaID, err
+}
+
+// FindMediaID returns the unified media.id for (provider, externalID, scope) without creating one.
+func FindMediaID(ctx context.Context, pool *pgxpool.Pool, provider, externalID, scope string) (int64, error) {
+	return findMediaID(ctx, pool, provider, externalID, scope)
 }
 
 // ResolveOrCreateMedia finds the unified media.id for (provider, externalID, scope),
 // or atomically creates a new media row + link if none exists yet.
 func ResolveOrCreateMedia(ctx context.Context, pool *pgxpool.Pool, provider, externalID, scope string) (int64, error) {
+	scope = NormalizeScope(provider, scope)
 	if id, err := FindMediaID(ctx, pool, provider, externalID, scope); err == nil {
 		return id, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -191,12 +237,7 @@ func UpsertCrossMappedBundle(ctx context.Context, pool *pgxpool.Pool, providersM
 		if extID == "" {
 			continue
 		}
-		var mid int64
-		err := tx.QueryRow(
-			ctx,
-			`SELECT media_id FROM media_providers WHERE provider = $1 AND external_id = $2 AND scope = $3`,
-			prov, extID, scope,
-		).Scan(&mid)
+		mid, err := findMediaID(ctx, tx, prov, extID, scope)
 		if err == nil && mid > 0 {
 			distinctIDs[mid] = struct{}{}
 			if canonicalID == 0 || prov == "anilist" {
@@ -246,7 +287,7 @@ func UpsertCrossMappedBundle(ctx context.Context, pool *pgxpool.Pool, providersM
 			`INSERT INTO media_providers (media_id, provider, external_id, scope)
 			 VALUES ($1, $2, $3, $4)
 			 ON CONFLICT (provider, external_id, scope) DO UPDATE SET media_id = EXCLUDED.media_id`,
-			canonicalID, prov, extID, scope,
+			canonicalID, prov, extID, NormalizeScope(prov, scope),
 		); err != nil {
 			return 0, nil, err
 		}
