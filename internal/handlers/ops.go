@@ -14,6 +14,7 @@ import (
 	"commentum/internal/config"
 	"commentum/internal/dantotsu"
 	"commentum/internal/db"
+	"commentum/internal/middleware"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -298,6 +299,15 @@ func (h *OpsHandler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := h.checkAppManageAuthority(r, appID); err != nil {
+		if errors.Is(err, db.ErrClientNotFound) {
+			writeError(w, http.StatusNotFound, "app not found")
+			return
+		}
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+
 	updated, err := db.AdminUpdateApp(r.Context(), h.pool, appID, db.AdminUpdateAppParams{
 		Name:         req.Name,
 		Description:  req.Description,
@@ -329,6 +339,14 @@ func (h *OpsHandler) RotateAppToken(w http.ResponseWriter, r *http.Request) {
 	appID, err := parsePositiveID(r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid app id")
+		return
+	}
+	if err := h.checkAppManageAuthority(r, appID); err != nil {
+		if errors.Is(err, db.ErrClientNotFound) {
+			writeError(w, http.StatusNotFound, "app not found")
+			return
+		}
+		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	newToken, err := auth.GeneratePrefixedToken("cmt_", 24)
@@ -488,4 +506,26 @@ func (h *OpsHandler) UpdateDiscordServer(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "server": updated})
+}
+
+func (h *OpsHandler) checkAppManageAuthority(r *http.Request, appID int64) error {
+	existing, err := db.GetClientByID(r.Context(), h.pool, appID)
+	if err != nil {
+		return err
+	}
+	actor, hasActor := middleware.UserFromContext(r.Context())
+	if !hasActor || actor.Role == "owner" {
+		return nil
+	}
+	if (existing.OwnerUserID == 0 || existing.Slug == db.DefaultClientSlug || existing.Slug == db.DevPortalSlug || existing.Slug == db.DantotsuSyncSlug) && db.RoleRank(actor.Role) < db.RoleRank("super_admin") {
+		return errors.New("super_admin or owner role required to modify system apps")
+	}
+	if existing.OwnerUserID > 0 && existing.OwnerUserID != actor.ID {
+		if ownerProfile, oerr := db.GetUserProfile(r.Context(), h.pool, existing.OwnerUserID); oerr == nil {
+			if !db.CanModerate(actor.Role, ownerProfile.Role) {
+				return errors.New("cannot modify an app owned by equal or higher role")
+			}
+		}
+	}
+	return nil
 }

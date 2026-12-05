@@ -501,6 +501,12 @@ func (s *Service) SyncGlobalCommands(ctx context.Context) error {
 	intOpt := func(name, desc string, req bool) map[string]any {
 		return map[string]any{"name": name, "description": desc, "type": 4, "required": req}
 	}
+	userAutoOpt := func(name, desc string, req bool) map[string]any {
+		return map[string]any{"name": name, "description": desc, "type": 4, "required": req, "autocomplete": true}
+	}
+	boolOpt := func(name, desc string, req bool) map[string]any {
+		return map[string]any{"name": name, "description": desc, "type": 5, "required": req}
+	}
 	providerOpt := map[string]any{
 		"name": "provider", "description": "Tracker provider", "type": 3, "required": true,
 		"choices": []map[string]string{
@@ -520,22 +526,72 @@ func (s *Service) SyncGlobalCommands(ctx context.Context) error {
 		{"name": "request_app", "description": "Apply for an X-Api-Token for your app or site (opens private form)"},
 		{"name": "request_role", "description": "Apply for moderator, admin, or super_admin access (opens private form)"},
 		{"name": "myapp", "description": "View your approved app details or rotate X-Api-Token", "options": []any{
-			map[string]any{"name": "rotate_token", "description": "Set true to issue a fresh X-Api-Token", "type": 5, "required": false},
+			boolOpt("rotate_token", "Set true to issue a fresh X-Api-Token", false),
 		}},
 		{"name": "setup", "description": "Auto-create Commentum Mod role and 3 log channels for this Discord server", "options": []any{
 			strOpt("app_slug", "Your app slug (required only if you own multiple apps)", false),
 		}},
-		{"name": "user", "description": "View a Commentum user profile", "options": []any{intOpt("user_id", "Commentum user ID", true)}},
+		{"name": "user", "description": "View a Commentum user profile", "options": []any{userAutoOpt("user_id", "Commentum user (type username or ID)", true)}},
 		{"name": "comment", "description": "Inspect a comment by ID", "options": []any{intOpt("comment_id", "Comment ID", true)}},
+		{"name": "report", "description": "Report a comment for moderation", "options": []any{
+			intOpt("comment_id", "Comment ID to report", true),
+			map[string]any{"name": "reason", "description": "Report reason", "type": 3, "required": true, "choices": []map[string]string{
+				{"name": "Spam", "value": "spam"},
+				{"name": "Offensive", "value": "offensive"},
+				{"name": "Harassment", "value": "harassment"},
+				{"name": "Spoiler", "value": "spoiler"},
+				{"name": "NSFW", "value": "nsfw"},
+				{"name": "Off Topic", "value": "off_topic"},
+				{"name": "Other", "value": "other"},
+			}},
+			strOpt("notes", "Optional additional details", false),
+		}},
 		{"name": "mypoints", "description": "Check your Commentum points and tier"},
+		{"name": "points_check", "description": "Check points, tier, and streak for a user", "options": []any{
+			userAutoOpt("user_id", "Target Commentum user", true),
+		}},
 		{"name": "leaderboard", "description": "View top Commentum users"},
+		{"name": "announcements", "description": "View latest published Commentum announcements"},
+		{"name": "customizations", "description": "View catalog summary or a user's equipped/unlocked customizations", "options": []any{
+			userAutoOpt("user_id", "Optional Commentum user ID", false),
+		}},
 		{"name": "queue", "description": "View pending reported comments"},
-		{"name": "warn", "description": "Warn a user", "options": []any{intOpt("user_id", "User ID", true), strOpt("reason", "Reason", true)}},
-		{"name": "unwarn", "description": "Remove a warning from a user", "options": []any{intOpt("user_id", "User ID", true), strOpt("reason", "Reason", false)}},
-		{"name": "mute", "description": "Mute a user", "options": []any{intOpt("user_id", "User ID", true), intOpt("hours", "Duration in hours", true), strOpt("reason", "Reason", false)}},
-		{"name": "unmute", "description": "Unmute a user", "options": []any{intOpt("user_id", "User ID", true), strOpt("reason", "Reason", false)}},
-		{"name": "ban", "description": "Ban a user", "options": []any{intOpt("user_id", "User ID", true), strOpt("reason", "Reason", false), intOpt("hours", "Duration in hours (omit for permanent)", false)}},
-		{"name": "unban", "description": "Unban a user", "options": []any{intOpt("user_id", "User ID", true), strOpt("reason", "Reason", false)}},
+		{"name": "modlog", "description": "View moderation audit history for a user", "options": []any{
+			userAutoOpt("user_id", "Target Commentum user", true),
+		}},
+		{"name": "audit", "description": "View recent platform-wide moderation actions", "options": []any{
+			intOpt("limit", "Number of entries (default 10, max 25)", false),
+		}},
+		{"name": "bans", "description": "List active banned or muted users", "options": []any{
+			map[string]any{"name": "type", "description": "banned or muted", "type": 3, "required": false, "choices": []map[string]string{{"name": "Banned", "value": "banned"}, {"name": "Muted", "value": "muted"}}},
+			intOpt("page", "Page number (default 1)", false),
+		}},
+		{"name": "purge", "description": "Soft-delete all live comments for a user (admin+)", "options": []any{
+			userAutoOpt("user_id", "Target Commentum user", true),
+			strOpt("reason", "Reason for purging comments", true),
+			boolOpt("confirm", "Must be true to execute purge", false),
+		}},
+		{"name": "sync_status", "description": "View cross-service sync status and mapping counts (mod+)"},
+		{"name": "notifications", "description": "View or toggle Discord event notifications for this guild (admin/super_admin+)", "options": []any{
+			map[string]any{"name": "action", "description": "Action", "type": 3, "required": true, "choices": []map[string]string{{"name": "Status", "value": "status"}, {"name": "Turn ON", "value": "on"}, {"name": "Turn OFF", "value": "off"}}},
+			strOpt("type", "Optional event type (or ALL for server switch)", false),
+		}},
+		{"name": "search_comments", "description": "Search comments across trackers", "options": []any{
+			strOpt("query", "Search text inside comments", false),
+			userAutoOpt("user_id", "Filter by author", false),
+			map[string]any{"name": "tracker", "description": "Filter by tracker", "type": 3, "required": false, "choices": []map[string]string{
+				{"name": "AniList", "value": "anilist"},
+				{"name": "MyAnimeList", "value": "mal"},
+				{"name": "SIMKL", "value": "simkl"},
+			}},
+			boolOpt("deleted_only", "Show deleted comments only", false),
+		}},
+		{"name": "warn", "description": "Warn a user", "options": []any{userAutoOpt("user_id", "User ID", true), strOpt("reason", "Reason", true)}},
+		{"name": "unwarn", "description": "Remove a warning from a user", "options": []any{userAutoOpt("user_id", "User ID", true), strOpt("reason", "Reason", false)}},
+		{"name": "mute", "description": "Mute a user", "options": []any{userAutoOpt("user_id", "User ID", true), intOpt("hours", "Duration in hours", true), strOpt("reason", "Reason", false)}},
+		{"name": "unmute", "description": "Unmute a user", "options": []any{userAutoOpt("user_id", "User ID", true), strOpt("reason", "Reason", false)}},
+		{"name": "ban", "description": "Ban a user", "options": []any{userAutoOpt("user_id", "User ID", true), strOpt("reason", "Reason", false), intOpt("hours", "Duration in hours (omit for permanent)", false)}},
+		{"name": "unban", "description": "Unban a user", "options": []any{userAutoOpt("user_id", "User ID", true), strOpt("reason", "Reason", false)}},
 		{"name": "pin", "description": "Pin a comment", "options": []any{intOpt("comment_id", "Comment ID", true), strOpt("reason", "Reason", false)}},
 		{"name": "unpin", "description": "Unpin a comment", "options": []any{intOpt("comment_id", "Comment ID", true), strOpt("reason", "Reason", false)}},
 		{"name": "lock", "description": "Lock a comment thread", "options": []any{intOpt("comment_id", "Comment ID", true), strOpt("reason", "Reason", false)}},
@@ -546,11 +602,16 @@ func (s *Service) SyncGlobalCommands(ctx context.Context) error {
 			map[string]any{"name": "resolution", "description": "resolved or dismissed", "type": 3, "required": true, "choices": []map[string]string{{"name": "Resolved", "value": "resolved"}, {"name": "Dismissed", "value": "dismissed"}}},
 			strOpt("notes", "Review notes", false),
 		}},
-		{"name": "points_give", "description": "Give points to a user", "options": []any{intOpt("user_id", "User ID", true), intOpt("points", "Points to add", true), strOpt("reason", "Reason", false)}},
-		{"name": "points_deduct", "description": "Deduct points from a user", "options": []any{intOpt("user_id", "User ID", true), intOpt("points", "Points to deduct", true), strOpt("reason", "Reason", false)}},
-		{"name": "promote", "description": "Change a user role", "options": []any{
-			intOpt("user_id", "User ID", true),
+		{"name": "points_give", "description": "Give points to a user", "options": []any{userAutoOpt("user_id", "User ID", true), intOpt("points", "Points to add", true), strOpt("reason", "Reason", false)}},
+		{"name": "points_deduct", "description": "Deduct points from a user", "options": []any{userAutoOpt("user_id", "User ID", true), intOpt("points", "Points to deduct", true), strOpt("reason", "Reason", false)}},
+		{"name": "promote", "description": "Promote a user role", "options": []any{
+			userAutoOpt("user_id", "User ID", true),
 			map[string]any{"name": "role", "description": "Target role", "type": 3, "required": true, "choices": []map[string]string{{"name": "User", "value": "user"}, {"name": "Moderator", "value": "moderator"}, {"name": "Admin", "value": "admin"}, {"name": "Super Admin", "value": "super_admin"}}},
+			strOpt("reason", "Reason", false),
+		}},
+		{"name": "demote", "description": "Demote a user role", "options": []any{
+			userAutoOpt("user_id", "User ID", true),
+			map[string]any{"name": "role", "description": "Target role", "type": 3, "required": true, "choices": []map[string]string{{"name": "User", "value": "user"}, {"name": "Moderator", "value": "moderator"}, {"name": "Admin", "value": "admin"}}},
 			strOpt("reason", "Reason", false),
 		}},
 		{"name": "requests", "description": "View pending app & role access requests (admin+)"},
@@ -568,6 +629,11 @@ func (s *Service) SyncGlobalCommands(ctx context.Context) error {
 			strOpt("moderation_channel_id", "Channel ID for moderation logs", false),
 			strOpt("clients_channel_id", "Channel ID for client & access requests", false),
 			strOpt("role_requests_channel_id", "Optional separate channel ID for role requests", false),
+		}},
+		{"name": "sysconfig", "description": "View or update global system settings (super_admin+)", "options": []any{
+			map[string]any{"name": "action", "description": "View or update settings", "type": 3, "required": true, "choices": []map[string]string{{"name": "View", "value": "view"}, {"name": "Update", "value": "update"}}},
+			strOpt("key", "Setting key (required for update)", false),
+			strOpt("value", "JSON value (e.g. true, 120, \"text\")", false),
 		}},
 	}
 

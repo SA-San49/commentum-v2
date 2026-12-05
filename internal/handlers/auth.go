@@ -150,6 +150,10 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "user not found")
 		return
 	}
+	if user.Restrictions.Banned {
+		writeError(w, http.StatusForbidden, "account banned")
+		return
+	}
 
 	now := time.Now()
 	jwtToken, err := auth.SignJWT(h.cfg.JWTSecret, auth.Claims{
@@ -215,6 +219,10 @@ func (h *AuthHandler) Link(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
+	if user.Restrictions.Banned {
+		writeError(w, http.StatusForbidden, "banned accounts cannot modify linked accounts")
+		return
+	}
 
 	var req linkRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -276,6 +284,10 @@ func (h *AuthHandler) LinkDiscord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
+	if user.Restrictions.Banned {
+		writeError(w, http.StatusForbidden, "banned accounts cannot modify linked accounts")
+		return
+	}
 	var req linkDiscordRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
@@ -331,6 +343,10 @@ func (h *AuthHandler) UnlinkDiscord(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.UserFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if user.Restrictions.Banned {
+		writeError(w, http.StatusForbidden, "banned accounts cannot modify linked accounts")
 		return
 	}
 	updated, err := db.UnlinkDiscordAccount(r.Context(), h.pool, user.ID)
@@ -524,6 +540,10 @@ func (h *AuthHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.UserFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if user.Restrictions.Banned {
+		writeError(w, http.StatusForbidden, "banned accounts cannot modify linked accounts")
 		return
 	}
 

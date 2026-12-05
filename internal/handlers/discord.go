@@ -57,9 +57,10 @@ type discordInteraction struct {
 		Name       string `json:"name"`
 		CustomID   string `json:"custom_id"`
 		Options    []struct {
-			Name  string `json:"name"`
-			Type  int    `json:"type"`
-			Value any    `json:"value"`
+			Name    string `json:"name"`
+			Type    int    `json:"type"`
+			Value   any    `json:"value"`
+			Focused bool   `json:"focused"`
 		} `json:"options"`
 		Components []struct {
 			Type       int `json:"type"`
@@ -96,8 +97,12 @@ func (h *DiscordHandler) Interactions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]int{"type": 1})
 		return
 	}
-	if ix.Data == nil || (ix.Type != 2 && ix.Type != 3 && ix.Type != 5) {
+	if ix.Data == nil || (ix.Type != 2 && ix.Type != 3 && ix.Type != 4 && ix.Type != 5) {
 		writeDiscordText(w, "Unsupported interaction type.", true)
+		return
+	}
+	if ix.Type == 4 {
+		h.handleAutocomplete(r.Context(), w, ix)
 		return
 	}
 
@@ -125,7 +130,7 @@ func (h *DiscordHandler) Interactions(w http.ResponseWriter, r *http.Request) {
 	if cmd == "help" {
 		writeDiscordEmbed(w, discord.Embed{
 			Title:       "Commentum Bot Commands",
-			Description: "User: `/link`, `/request_app`, `/request_role`, `/user`, `/comment`, `/stats`, `/mypoints`, `/leaderboard`\nDev App Owner: `/setup`, `/myapp`\nMod+: `/queue`, `/resolve`, `/delete`, `/pin`, `/unpin`, `/lock`, `/unlock` (Commentum Mod role works for own app)\nGlobal Mod/Admin+: `/warn`, `/unwarn`, `/mute`, `/unmute`, `/ban`, `/unban`, `/points_give`, `/points_deduct`, `/promote`, `/requests`, `/approve_request`, `/reject_request`\nSuperAdmin+: `/config`",
+			Description: "User: `/link`, `/request_app`, `/request_role`, `/user`, `/comment`, `/report`, `/stats`, `/mypoints`, `/points_check`, `/leaderboard`, `/announcements`, `/customizations`\nDev App Owner: `/setup`, `/myapp`\nMod+: `/queue`, `/search_comments`, `/resolve`, `/delete`, `/pin`, `/unpin`, `/lock`, `/unlock`, `/modlog`, `/audit`, `/bans`, `/sync_status` (Commentum Mod role works for own app)\nGlobal Mod/Admin+: `/warn`, `/unwarn`, `/mute`, `/unmute`, `/ban`, `/unban`, `/purge`, `/points_give`, `/points_deduct`, `/promote`, `/demote`, `/requests`, `/approve_request`, `/reject_request`\nSuperAdmin+: `/config`, `/sysconfig`, `/notifications`",
 			Color:       0x5865F2,
 		}, true)
 		return
@@ -159,7 +164,7 @@ func (h *DiscordHandler) Interactions(w http.ResponseWriter, r *http.Request) {
 
 	if cmd == "request_app" {
 		writeDiscordModal(w, "modal_request_app", "Request App X-Api-Token", []discordModalField{
-			{CustomID: "app_name", Label: "App / Website Name", Style: 1, Required: true, Placeholder: "e.g. AnymeX"},
+			{CustomID: "app_name", Label: "App / Website Name", Style: 1, Required: true, Placeholder: "e.g. My Commentum Client"},
 			{CustomID: "platform_website", Label: "Platform & Website (e.g. android | https://...)", Style: 1, Required: true, Placeholder: "android | https://example.app"},
 			{CustomID: "discord_server_id", Label: "Your Discord Server ID (for auto-setup)", Style: 1, Required: false, Value: ix.GuildID, Placeholder: "Optional: paste server ID to auto-create mod role & channels"},
 			{CustomID: "reason", Label: "Reason & Contact", Style: 2, Required: true, Placeholder: "Briefly describe your app and how to contact you"},
@@ -214,6 +219,72 @@ func (h *DiscordHandler) Interactions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if cmd == "announcements" {
+		items, total, _, err := db.ListAnnouncements(ctx, h.pool, 0, "published", "", nil, true, 1, 10)
+		if err != nil {
+			writeDiscordText(w, "Failed to load announcements.", true)
+			return
+		}
+		var sb strings.Builder
+		for _, a := range items {
+			sb.WriteString(fmt.Sprintf("• **#%d %s** (`%s`) — %s\n", a.ID, a.Title, a.Category, a.ShortDescription))
+		}
+		if sb.Len() == 0 {
+			sb.WriteString("No published announcements yet.")
+		}
+		writeDiscordEmbed(w, discord.Embed{
+			Title:       fmt.Sprintf("Published Announcements (%d)", total),
+			Description: sb.String(),
+			Color:       0x5865F2,
+		}, false)
+		return
+	}
+
+	if cmd == "customizations" {
+		uid := optInt64(opts, "user_id")
+		if uid > 0 {
+			u, err := db.GetUserProfile(ctx, h.pool, uid)
+			if err != nil {
+				writeDiscordText(w, "User not found.", true)
+				return
+			}
+			batch, _ := db.GetBatchUserCustomizations(ctx, h.pool, []int64{uid}, true)
+			b := batch[uid]
+			writeDiscordEmbed(w, discord.Embed{
+				Title: fmt.Sprintf("%s (#%d) — Customizations", u.Username, u.ID),
+				Color: 0x9B59B6,
+				Fields: []discord.EmbedField{
+					{Name: "Decoration", Value: ptrOrDash(u.Customizations.AvatarDecoration), Inline: false},
+					{Name: "Banner", Value: ptrOrDash(u.Customizations.BannerTheme), Inline: true},
+					{Name: "Nameplate", Value: ptrOrDash(u.Customizations.NameplateTheme), Inline: true},
+					{Name: "Unlocked Count", Value: fmt.Sprintf("%d items", len(b.Unlocked)), Inline: true},
+				},
+			}, false)
+			return
+		}
+		items, total, err := db.ListCustomizationsCatalog(ctx, h.pool, "", "", "", 1, 2000)
+		if err != nil {
+			writeDiscordText(w, "Failed to load customizations catalog.", true)
+			return
+		}
+		counts := map[string]int{}
+		for _, it := range items {
+			counts[it.Type]++
+		}
+		writeDiscordEmbed(w, discord.Embed{
+			Title:       "Customizations Catalog",
+			Description: fmt.Sprintf("Total active items: **%d**", total),
+			Color:       0x9B59B6,
+			Fields: []discord.EmbedField{
+				{Name: "Decorations", Value: fmt.Sprintf("%d", counts["decoration"]), Inline: true},
+				{Name: "Banners", Value: fmt.Sprintf("%d", counts["banner"]), Inline: true},
+				{Name: "Nameplates", Value: fmt.Sprintf("%d", counts["nameplate"]), Inline: true},
+				{Name: "Effects", Value: fmt.Sprintf("%d", counts["effect"]), Inline: true},
+			},
+		}, false)
+		return
+	}
+
 	if cmd == "user" {
 		uid := optInt64(opts, "user_id")
 		u, err := db.GetUserProfile(ctx, h.pool, uid)
@@ -258,10 +329,49 @@ func (h *DiscordHandler) Interactions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if cmd == "points_check" {
+		uid := optInt64(opts, "user_id")
+		sum, err := db.GetUserPoints(ctx, h.pool, uid, false)
+		if err != nil {
+			writeDiscordText(w, "User points not found.", true)
+			return
+		}
+		writeDiscordEmbed(w, discord.Embed{
+			Title: fmt.Sprintf("User #%d — Points", sum.UserID),
+			Color: 0xFFD700,
+			Fields: []discord.EmbedField{
+				{Name: "Balance", Value: sum.DisplayPoints, Inline: true},
+				{Name: "Tier", Value: sum.Tier, Inline: true},
+				{Name: "Streak", Value: fmt.Sprintf("%d days (best %d)", sum.Streak, sum.LongestStreak), Inline: true},
+			},
+		}, false)
+		return
+	}
+
 	// Commands below require the Discord user to be linked to a Commentum account
 	actor, err := db.FindUserByDiscordID(ctx, h.pool, discordID)
 	if err != nil {
 		writeDiscordText(w, "Link your account first using `/link`.", true)
+		return
+	}
+
+	if cmd == "report" {
+		if actor.Restrictions.Banned || actor.Restrictions.Muted {
+			writeDiscordText(w, "Restricted accounts cannot file reports.", true)
+			return
+		}
+		cid := optInt64(opts, "comment_id")
+		reason := strings.ToLower(optString(opts, "reason"))
+		if !validReportReasons[reason] {
+			writeDiscordText(w, "Invalid report reason.", true)
+			return
+		}
+		rep, rerr := db.CreateReport(ctx, h.pool, cid, actor.ID, reason, optString(opts, "notes"), h.settings.Get(ctx))
+		if rerr != nil {
+			writeDiscordText(w, "Report failed: "+rerr.Error(), true)
+			return
+		}
+		writeDiscordText(w, fmt.Sprintf("Filed report **#%d** on comment **#%d** (`%s`). Staff will review it shortly.", rep.ID, cid, reason), true)
 		return
 	}
 
@@ -439,6 +549,43 @@ func (h *DiscordHandler) handleStaffSlashCommand(ctx context.Context, w http.Res
 		}
 		writeDiscordText(w, fmt.Sprintf("Report #%d marked `%s`.", rep.ID, rep.Status), true)
 
+	case "search_comments":
+		query := optString(opts, "query")
+		tracker := strings.ToLower(optString(opts, "tracker"))
+		var uidPtr *int64
+		if uid := optInt64(opts, "user_id"); uid > 0 {
+			uidPtr = &uid
+		}
+		var delOnly *bool
+		if _, ok := opts["deleted_only"]; ok {
+			b := optBool(opts, "deleted_only")
+			delOnly = &b
+		}
+		items, total, err := db.ListCommentsModeration(ctx, h.pool, tracker, query, uidPtr, delOnly, 1, 10)
+		if err != nil {
+			writeDiscordText(w, "Search failed.", true)
+			return
+		}
+		var sb strings.Builder
+		for _, c := range items {
+			if isAppModOnly && c.ClientID != *scopedClientID {
+				continue
+			}
+			author := "unknown"
+			if c.Author != nil {
+				author = c.Author.Username
+			}
+			preview := strings.ReplaceAll(c.Content, "\n", " ")
+			if len(preview) > 80 {
+				preview = preview[:80] + "..."
+			}
+			sb.WriteString(fmt.Sprintf("• **#%d** (%s) by **%s**: %s\n", c.ID, c.SourceProvider, author, preview))
+		}
+		if sb.Len() == 0 {
+			sb.WriteString("No matching comments found.")
+		}
+		writeDiscordEmbed(w, discord.Embed{Title: fmt.Sprintf("Comment Search (%d total)", total), Description: sb.String(), Color: 0x5865F2}, true)
+
 	case "warn":
 		if isAppModOnly {
 			writeDiscordText(w, "Global Commentum moderator+ required for global user warns.", true)
@@ -561,7 +708,7 @@ func (h *DiscordHandler) handleStaffSlashCommand(ctx context.Context, w http.Res
 		}
 		writeDiscordText(w, fmt.Sprintf("Updated points for user #%d → `%s`.", sum.UserID, sum.DisplayPoints), false)
 
-	case "promote":
+	case "promote", "demote":
 		if db.RoleRank(actor.Role) < db.RoleRank("admin") {
 			writeDiscordText(w, "Admin+ role required.", true)
 			return
@@ -635,9 +782,273 @@ func (h *DiscordHandler) handleStaffSlashCommand(ctx context.Context, w http.Res
 		}
 		writeDiscordText(w, fmt.Sprintf("Updated Discord channels for guild `%s`.", cfg.GuildID), true)
 
+	case "sysconfig":
+		if db.RoleRank(actor.Role) < db.RoleRank("super_admin") {
+			writeDiscordText(w, "Super Admin+ role required.", true)
+			return
+		}
+		act := strings.ToLower(optString(opts, "action"))
+		if act == "view" {
+			all, err := db.ListAllSettings(ctx, h.pool)
+			if err != nil {
+				writeDiscordText(w, "Failed to load system settings.", true)
+				return
+			}
+			raw, _ := json.MarshalIndent(all, "", "  ")
+			if len(raw) > 1800 {
+				raw = append(raw[:1800], []byte("\n...")...)
+			}
+			writeDiscordEmbed(w, discord.Embed{
+				Title:       "Global System Settings",
+				Description: "```json\n" + string(raw) + "\n```",
+				Color:       0x5865F2,
+			}, true)
+			return
+		}
+		if act == "update" {
+			key := optString(opts, "key")
+			valRaw := optString(opts, "value")
+			if key == "" || valRaw == "" {
+				writeDiscordText(w, "Both `key` and `value` are required for update.", true)
+				return
+			}
+			var rawMsg json.RawMessage
+			if json.Valid([]byte(valRaw)) {
+				rawMsg = json.RawMessage(valRaw)
+			} else {
+				b, _ := json.Marshal(valRaw)
+				rawMsg = json.RawMessage(b)
+			}
+			if err := db.UpsertSetting(ctx, h.pool, key, rawMsg); err != nil {
+				writeDiscordText(w, "Failed to update setting: "+err.Error(), true)
+				return
+			}
+			h.settings.Invalidate()
+			writeDiscordText(w, fmt.Sprintf("Updated setting `%s` = `%s` and refreshed cache.", key, string(rawMsg)), true)
+			return
+		}
+		writeDiscordText(w, "Action must be `view` or `update`.", true)
+
+	case "modlog":
+		uid := optInt64(opts, "user_id")
+		logs, total, err := db.ListModerationLogs(ctx, h.pool, &uid, 1, 15)
+		if err != nil {
+			writeDiscordText(w, "Failed to load moderation logs.", true)
+			return
+		}
+		var sb strings.Builder
+		for _, l := range logs {
+			act := "unknown"
+			if l.ActorName != nil {
+				act = *l.ActorName
+			}
+			sb.WriteString(fmt.Sprintf("• `#%d` **%s** by %s — %s\n", l.ID, l.Action, act, ptrOrDash(l.Reason)))
+		}
+		if sb.Len() == 0 {
+			sb.WriteString("No moderation logs for this user.")
+		}
+		writeDiscordEmbed(w, discord.Embed{
+			Title:       fmt.Sprintf("Moderation Log for User #%d (%d total)", uid, total),
+			Description: sb.String(),
+			Color:       0xFEE75C,
+		}, true)
+
+	case "audit":
+		limit := int(optInt64(opts, "limit"))
+		if limit <= 0 {
+			limit = 10
+		}
+		if limit > 25 {
+			limit = 25
+		}
+		logs, total, err := db.ListModerationLogs(ctx, h.pool, nil, 1, limit)
+		if err != nil {
+			writeDiscordText(w, "Failed to load audit log.", true)
+			return
+		}
+		var sb strings.Builder
+		for _, l := range logs {
+			act := "system"
+			if l.ActorName != nil {
+				act = *l.ActorName
+			}
+			tgt := "-"
+			if l.TargetName != nil {
+				tgt = *l.TargetName
+			}
+			sb.WriteString(fmt.Sprintf("• `#%d` **%s** (%s → %s): %s\n", l.ID, l.Action, act, tgt, ptrOrDash(l.Reason)))
+		}
+		if sb.Len() == 0 {
+			sb.WriteString("No recent moderation actions.")
+		}
+		writeDiscordEmbed(w, discord.Embed{
+			Title:       fmt.Sprintf("Recent Audit Trail (%d total)", total),
+			Description: sb.String(),
+			Color:       0x5865F2,
+		}, true)
+
+	case "bans":
+		kind := strings.ToLower(optString(opts, "type"))
+		if kind == "" {
+			kind = "banned"
+		}
+		page := int(optInt64(opts, "page"))
+		if page <= 0 {
+			page = 1
+		}
+		flag := true
+		var bannedPtr, mutedPtr *bool
+		if kind == "muted" {
+			mutedPtr = &flag
+		} else {
+			bannedPtr = &flag
+		}
+		users, total, err := db.ListUsersAdmin(ctx, h.pool, "", "", bannedPtr, mutedPtr, page, 10)
+		if err != nil {
+			writeDiscordText(w, "Failed to load restricted users.", true)
+			return
+		}
+		var sb strings.Builder
+		for _, u := range users {
+			reason := ptrOrDash(u.Restrictions.BannedReason)
+			if kind == "muted" {
+				reason = ptrOrDash(u.Restrictions.MutedReason)
+			}
+			sb.WriteString(fmt.Sprintf("• **%s** (`#%d`) — %s\n", u.Username, u.ID, reason))
+		}
+		if sb.Len() == 0 {
+			sb.WriteString("No active " + kind + " users.")
+		}
+		writeDiscordEmbed(w, discord.Embed{
+			Title:       fmt.Sprintf("Active %s Users (%d total)", strings.Title(kind), total),
+			Description: sb.String(),
+			Color:       0xED4245,
+		}, true)
+
+	case "purge":
+		if db.RoleRank(actor.Role) < db.RoleRank("admin") {
+			writeDiscordText(w, "Admin+ role required.", true)
+			return
+		}
+		uid := optInt64(opts, "user_id")
+		reason := optString(opts, "reason")
+		if !optBool(opts, "confirm") {
+			cnt, err := db.CountUserLiveComments(ctx, h.pool, uid)
+			if err != nil {
+				writeDiscordText(w, "Failed to count comments.", true)
+				return
+			}
+			writeDiscordText(w, fmt.Sprintf("User `#%d` has **%d** live comment(s). Re-run `/purge user_id:%d reason:... confirm:true` to soft-delete all of them.", uid, cnt, uid), true)
+			return
+		}
+		purged, err := db.PurgeUserComments(ctx, h.pool, uid, actor, reason)
+		if err != nil {
+			writeDiscordText(w, "Purge failed: "+err.Error(), true)
+			return
+		}
+		writeDiscordText(w, fmt.Sprintf("Purged **%d** live comment(s) from user `#%d`.", purged, uid), false)
+
+	case "sync_status":
+		mappings, tokens, err := db.GetDantotsuSyncStatus(ctx, h.pool)
+		if err != nil {
+			writeDiscordText(w, "Failed to load sync status.", true)
+			return
+		}
+		writeDiscordEmbed(w, discord.Embed{
+			Title: "External Sync Status",
+			Color: 0x5865F2,
+			Fields: []discord.EmbedField{
+				{Name: "Mapped Comments", Value: fmt.Sprintf("%d", mappings), Inline: true},
+				{Name: "Cached Tokens", Value: fmt.Sprintf("%d", tokens), Inline: true},
+			},
+		}, true)
+
+	case "notifications":
+		if db.RoleRank(actor.Role) < db.RoleRank("admin") {
+			writeDiscordText(w, "Admin+ role required.", true)
+			return
+		}
+		if guildID == "" {
+			writeDiscordText(w, "Must be run inside a Discord server.", true)
+			return
+		}
+		srv, err := db.GetDiscordServerByGuildID(ctx, h.pool, guildID)
+		if err != nil {
+			writeDiscordText(w, "This server is not configured yet. Run `/setup` first.", true)
+			return
+		}
+		act := strings.ToLower(optString(opts, "action"))
+		evType := strings.TrimSpace(optString(opts, "type"))
+		if act == "status" {
+			typesDesc := "ALL events"
+			if len(srv.NotificationTypes) > 0 {
+				typesDesc = strings.Join(srv.NotificationTypes, ", ")
+			}
+			writeDiscordEmbed(w, discord.Embed{
+				Title:       "Guild Discord Notifications",
+				Description: fmt.Sprintf("Enabled: **%v**\nSubscribed Types: `%s`", srv.Enabled, typesDesc),
+				Color:       0x5865F2,
+			}, true)
+			return
+		}
+		if db.RoleRank(actor.Role) < db.RoleRank("super_admin") {
+			writeDiscordText(w, "Super Admin+ role required to change notification settings.", true)
+			return
+		}
+		enableFlag := act == "on"
+		if evType == "" || strings.EqualFold(evType, "all") {
+			updated, uerr := db.UpsertDiscordServerConfig(ctx, h.pool, guildID, "", nil, nil, nil, nil, nil, &enableFlag, nil)
+			if uerr != nil {
+				writeDiscordText(w, "Failed to update guild notifications.", true)
+				return
+			}
+			writeDiscordText(w, fmt.Sprintf("Guild Discord notifications enabled = **%v**.", updated.Enabled), true)
+			return
+		}
+		nextTypes := make([]string, 0, len(srv.NotificationTypes)+1)
+		for _, t := range srv.NotificationTypes {
+			if t != evType {
+				nextTypes = append(nextTypes, t)
+			}
+		}
+		if enableFlag {
+			nextTypes = append(nextTypes, evType)
+		}
+		if _, uerr := db.UpsertDiscordServerConfig(ctx, h.pool, guildID, "", nil, nil, nil, nil, nil, nil, nextTypes); uerr != nil {
+			writeDiscordText(w, "Failed to update notification types.", true)
+			return
+		}
+		writeDiscordText(w, fmt.Sprintf("Updated guild notification filter for `%s` (`%s`).", evType, act), true)
+
 	default:
 		writeDiscordText(w, "Unknown command.", true)
 	}
+}
+
+func (h *DiscordHandler) handleAutocomplete(ctx context.Context, w http.ResponseWriter, ix discordInteraction) {
+	choices := make([]map[string]any, 0)
+	if ix.Data != nil {
+		for _, opt := range ix.Data.Options {
+			if !opt.Focused {
+				continue
+			}
+			if opt.Name == "user_id" || opt.Name == "user" {
+				q := strings.TrimSpace(fmt.Sprintf("%v", opt.Value))
+				if users, err := db.SearchUsersPublic(ctx, h.pool, q, 20); err == nil {
+					for _, u := range users {
+						choices = append(choices, map[string]any{
+							"name":  fmt.Sprintf("%s (#%d · %s)", u.Username, u.ID, u.PrimaryProvider),
+							"value": u.ID,
+						})
+					}
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"type": 8,
+		"data": map[string]any{"choices": choices},
+	})
 }
 
 func (h *DiscordHandler) handleButtonInteraction(ctx context.Context, w http.ResponseWriter, customID, discordID string) {

@@ -518,12 +518,16 @@ func UnbanUser(ctx context.Context, pool *pgxpool.Pool, targetUserID int64, acto
 	}
 	defer tx.Rollback(ctx)
 
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)`, targetUserID).Scan(&exists); err != nil {
+	var targetRole string
+	err = tx.QueryRow(ctx, `SELECT role FROM users WHERE id = $1 FOR UPDATE`, targetUserID).Scan(&targetRole)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrUserNotFound
+		}
 		return nil, err
 	}
-	if !exists {
-		return nil, ErrUserNotFound
+	if !CanModerate(actor.Role, targetRole) {
+		return nil, ErrRoleHierarchy
 	}
 
 	if _, err := tx.Exec(
@@ -812,4 +816,61 @@ func GetUserCommentsFiltered(ctx context.Context, pool *pgxpool.Pool, targetUser
 		return nil, 0, err
 	}
 	return list, total, nil
+}
+
+func CountUserLiveComments(ctx context.Context, pool *pgxpool.Pool, targetUserID int64) (int, error) {
+	var cnt int
+	err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM comments WHERE user_id = $1 AND deleted_at IS NULL`, targetUserID).Scan(&cnt)
+	return cnt, err
+}
+
+func PurgeUserComments(ctx context.Context, pool *pgxpool.Pool, targetUserID int64, actor *UserProfile, reason string) (int64, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+
+	var targetRole string
+	err = tx.QueryRow(ctx, `SELECT role FROM users WHERE id = $1 FOR UPDATE`, targetUserID).Scan(&targetRole)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, ErrUserNotFound
+		}
+		return 0, err
+	}
+	if !CanModerate(actor.Role, targetRole) {
+		return 0, ErrRoleHierarchy
+	}
+
+	cleanReason := strings.TrimSpace(reason)
+	res, err := tx.Exec(
+		ctx,
+		`UPDATE comments
+		 SET deleted_at = NOW(),
+		     deleted_by = $2,
+		     moderation_action = 'mod_purge',
+		     moderation_reason = NULLIF($3, ''),
+		     moderated_at = NOW(),
+		     moderated_by = $2
+		 WHERE user_id = $1 AND deleted_at IS NULL`,
+		targetUserID, actor.ID, cleanReason,
+	)
+	if err != nil {
+		return 0, err
+	}
+	purged := res.RowsAffected()
+
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO moderation_logs (actor_id, target_user_id, action, reason) VALUES ($1, $2, 'purge_comments', NULLIF($3, ''))`,
+		actor.ID, targetUserID, cleanReason,
+	); err != nil {
+		return 0, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return purged, nil
 }

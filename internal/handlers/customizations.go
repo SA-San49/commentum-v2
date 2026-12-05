@@ -54,6 +54,10 @@ func (h *CustomizationsHandler) UpdateMine(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
+	if user.Restrictions.Banned {
+		writeError(w, http.StatusForbidden, "banned accounts cannot modify customizations")
+		return
+	}
 
 	var req updateCustomizationsRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -84,6 +88,10 @@ func (h *CustomizationsHandler) Unlock(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.UserFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if user.Restrictions.Banned {
+		writeError(w, http.StatusForbidden, "banned accounts cannot modify customizations")
 		return
 	}
 	if rejectIfRestricted(w, user) {

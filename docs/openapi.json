@@ -840,6 +840,9 @@
         "security": [{}, { "BearerAuth": [] }],
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } },
+          { "name": "tracker", "in": "query", "schema": { "type": "string", "enum": ["anilist", "mal", "simkl", "other"] } },
+          { "name": "q", "in": "query", "schema": { "type": "string" } },
+          { "name": "include_deleted", "in": "query", "schema": { "type": "string", "enum": ["true", "false"] } },
           { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
           { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20 } }
         ],
@@ -1646,6 +1649,29 @@
           "content": { "application/json": { "schema": { "type": "object", "properties": { "notes": { "type": "string" } } } } }
         },
         "responses": { "200": { "description": "Request rejected" } }
+      }
+    },
+    "/v1/ops/dantotsu/status": {
+      "get": {
+        "tags": ["Ops"],
+        "summary": "Inspect external sync status and mapping counts (admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "responses": { "200": { "description": "Sync telemetry" } }
+      }
+    },
+    "/v1/discord/interactions": {
+      "post": {
+        "tags": ["Ops"],
+        "summary": "Discord Ed25519 signed interactions webhook (slash commands, autocomplete, buttons, modals)",
+        "responses": { "200": { "description": "Discord interaction response" }, "401": { "description": "Invalid Ed25519 signature" } }
+      }
+    },
+    "/v1/discord/sync-commands": {
+      "post": {
+        "tags": ["Ops"],
+        "summary": "Register and sync global Discord slash commands (super_admin+)",
+        "security": [{ "BearerAuth": [] }],
+        "responses": { "200": { "description": "Global Discord commands synced" } }
       }
     }
   }

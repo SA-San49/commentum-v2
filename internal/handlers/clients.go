@@ -192,6 +192,10 @@ func (h *ClientsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "you do not own this client")
 		return
 	}
+	if user.Restrictions.Banned {
+		writeError(w, http.StatusForbidden, "banned accounts cannot manage developer clients")
+		return
+	}
 
 	var req updateClientRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -260,6 +264,10 @@ func (h *ClientsHandler) RotateAPIToken(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusForbidden, "you do not own this app")
 		return
 	}
+	if user.Restrictions.Banned {
+		writeError(w, http.StatusForbidden, "banned accounts cannot manage developer clients")
+		return
+	}
 
 	newToken, err := auth.GeneratePrefixedToken("cmt_", 24)
 	if err != nil {
@@ -307,6 +315,10 @@ func (h *ClientsHandler) SetupDiscord(w http.ResponseWriter, r *http.Request) {
 	}
 	if !canManageClient(user, existing) {
 		writeError(w, http.StatusForbidden, "you do not own this app")
+		return
+	}
+	if user.Restrictions.Banned {
+		writeError(w, http.StatusForbidden, "banned accounts cannot manage developer clients")
 		return
 	}
 
@@ -362,6 +374,10 @@ func (h *ClientsHandler) RotateSecret(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "you do not own this client")
 		return
 	}
+	if user.Restrictions.Banned {
+		writeError(w, http.StatusForbidden, "banned accounts cannot manage developer clients")
+		return
+	}
 
 	rawSecret, err := auth.GeneratePrefixedToken("cmts_", 24)
 	if err != nil {
@@ -411,6 +427,10 @@ func (h *ClientsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	if !canManageClient(user, existing) {
 		writeError(w, http.StatusForbidden, "you do not own this client")
+		return
+	}
+	if user.Restrictions.Banned {
+		writeError(w, http.StatusForbidden, "banned accounts cannot manage developer clients")
 		return
 	}
 
