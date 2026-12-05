@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -99,20 +100,24 @@ func (t *Translator) Translate(ctx context.Context, text, targetLang string) Res
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
+		log.Printf("translate: build request failed: %v", err)
 		return Result{}
 	}
 	resp, err := t.client.Do(req)
 	if err != nil {
+		log.Printf("translate: upstream request failed: %v", err)
 		return Result{}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, resp.Body)
+		log.Printf("translate: upstream returned HTTP %d", resp.StatusCode)
 		return Result{}
 	}
 
 	var raw []any
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil || len(raw) == 0 {
+		log.Printf("translate: could not parse upstream response: %v", err)
 		return Result{}
 	}
 
@@ -136,6 +141,7 @@ func (t *Translator) Translate(ctx context.Context, text, targetLang string) Res
 
 	translated := strings.TrimSpace(sb.String())
 	if translated == "" {
+		log.Printf("translate: upstream returned empty translation (detected=%q)", detected)
 		return Result{
 			OriginalLanguage: detected,
 			LanguageName:     LanguageName(detected),
