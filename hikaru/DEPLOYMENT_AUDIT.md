@@ -46,6 +46,8 @@ Migration `053` applies additive database security without altering upstream mig
 - **`config` Secret Protection**: Replaces permissive `Anyone can read config` with an explicit allowlist of non-sensitive feature/rate-limit/point config keys, hiding `discord_bot_token`, `fcm_server_key`, `owner_users`, `app_owner_users`, `super_admin_users`, `admin_users`, `moderator_users`, and `banned_keywords`; revokes all direct client writes on `config`.
 - **`announcements` Read Control**: Enables RLS and restricts `anon`/`authenticated` `SELECT` strictly to `status = 'published' AND (expires_at IS NULL OR expires_at > NOW())`.
 - **Direct PostgREST Writes Removed**: Drops permissive `INSERT`/`UPDATE`/`DELETE` policies on `comments` and `commentum_users` so mutations must go through authenticated Edge Functions; revokes public `EXECUTE` on mutating points RPCs (`claim_ad_points`, `spend_user_points`, `refresh_user_points`, `refresh_all_user_points`).
+- **Intentional Public Read Exposure (`user_points`)**: Enables RLS on `user_points` with a `FOR SELECT` policy for `anon`/`authenticated` and `service_role`-only writes (`REVOKE INSERT, UPDATE, DELETE`). This public read access is intentional to support public leaderboards and profile point summaries. Exposed columns are strictly non-sensitive public activity stats (`user_id`, `client_type`, `total_points`, `tier`, `current_streak`, `longest_streak`, `last_activity_date`, `updated_at`); no credentials, session tokens, IP addresses, or private moderation data reside in `user_points`.
+- **Edge Function Compatibility with `service_role` RLS**: All Supabase Edge Functions instantiate their Supabase client with `SUPABASE_SERVICE_ROLE_KEY`, so `service_role`-only policies continue to work seamlessly while direct PostgREST `anon`/`authenticated` access is locked down. Public comment reads (`"Anyone can read comments"`), published announcement reads (`"Public read published announcements"`), active customization reads, and allowlisted `config` reads remain functional.
 - **Hikaru Support & Owner Reset**: Updates `announcements.valid_app_id` constraint to `('hikaru', 'anymex', 'shonenx', 'animestream')` and clears upstream owner seed `5965508` from `config.app_owner_users`, `commentum_users`, and `comments`.
 
 ---
@@ -59,9 +61,9 @@ Migration `053` applies additive database security without altering upstream mig
 - `reports/index.ts`: requires `verifyClientToken` on `create` and binds `reporter_info` to verified OAuth ID.
 - `points/index.ts`: keeps read endpoints public (`get_user_points`, `get_leaderboard`, `get_points_config`, `get_batch_user_points`); requires `verifyClientToken` for `claim_ad_points` and self-`refresh_user`, and staff/admin secret auth for cross-user `refresh_user` and `refresh_all`.
 - `notifications/index.ts`: requires `verifyClientToken` on all notification token, preference, and history actions.
-- `announcements/index.ts`: enforces `verifyClientToken` on `POST /announcements/:id/read`, admin verification for non-published announcement queries, `setup_key` (`DASHBOARD_SETUP_SECRET`, `ADMIN_SECRET`, or `SUPABASE_SERVICE_ROLE_KEY`) on `POST /announcements/auth/setup`, and constant-time key comparison.
+- `announcements/index.ts`: enforces `verifyClientToken` + `app_id` validation on `POST /announcements/:id/read`; protects `POST /announcements/:id/view` (`handleMarkViewed`) by validating `app_id`, allowing anonymous views with `user_id = null`, and requiring OAuth token verification + identity match whenever a `user_id` is supplied (and blocking view tracking on non-published/expired announcements); enforces admin verification for non-published announcement queries, `setup_key` (`DASHBOARD_SETUP_SECRET`, `ADMIN_SECRET`, or `SUPABASE_SERVICE_ROLE_KEY`) on `POST /announcements/auth/setup`, and constant-time key comparison.
 - `dantotsu-sync/index.ts`: keeps `status` public and protects `resolve-media` with `DANTOTSU_SYNC_SECRET`, `ADMIN_SECRET`, or `SUPABASE_SERVICE_ROLE_KEY`.
-- `moderation/index.ts` & `users/index.ts`: support `Authorization: Bearer <token>` headers and update CORS headers.
+- `moderation/index.ts` & `users/index.ts`: extract OAuth tokens via `extractAuthToken(req, reqBody)` (supporting both `Authorization: Bearer <token>` and JSON `access_token`), permit `authorization` in CORS headers, and preserve full provider OAuth verification and role/admin checks.
 
 ### Hikaru Branding & Config Isolation (`shared/hikaruConfig.ts`)
 - `shared/hikaruConfig.ts`: defines `HIKARU_APP_ID = 'hikaru'`, `HIKARU_DEEP_LINK_SCHEME`, `getHikaruHealthBaseUrl()`, `HIKARU_WEB_REDIRECT_BASE`, `HIKARU_BOT_ID`, `HIKARU_BOT_NAME`, `HIKARU_BACKUP_FILENAME`, `HIKARU_USER_AGENT`.
@@ -71,6 +73,10 @@ Migration `053` applies additive database security without altering upstream mig
 - Replaced upstream `Sheby` / `5724017` dashboard setup defaults in `announcements/index.ts` and `announcements/dashboard.ts`.
 - Removed hardcoded upstream fallback `SIMKL_CLIENT_ID` in `shared/mediaMapping.ts`.
 - Updated `notifications/index.ts`, `comments/index.ts`, `shared/dantotsuClient.ts`, `backup-table/index.ts`, and `dantotsu-sync/index.ts` for Hikaru.
+
+### Deployment & Sync Workflow Security (`.github/workflows/`)
+- `.github/workflows/hikaru-deploy.yml`: remains strictly manual (`workflow_dispatch` only), locked to project ref `zlozrvndksllbijznuho`, with separately selectable `deploy_functions`, `dry_run_migrations`, and `run_migrations` inputs. All `workflow_dispatch` inputs (including `confirm_target_ref`) are passed via `env:` and compared with quoted shell variables—zero `${{ inputs.* }}` expressions are interpolated inside `run:` scripts.
+- `.github/workflows/upstream-sync.yml`: passes `inputs.dry_run` and step outputs through `env:` rather than interpolating them directly inside `run:` shell commands.
 
 ---
 

@@ -820,16 +820,38 @@ async function handleGetAnnouncement(supabase: any, announcementId: number, url:
 }
 
 async function handleMarkViewed(supabase: any, announcementId: number, req: Request) {
-  const body = await req.json()
-  const { user_id, app_id } = body
+  const body = await req.json().catch(() => ({}))
+  const { user_id, client_type, app_id } = body
 
   if (!app_id) {
     return jsonResponse({ error: 'app_id is required' }, 400)
   }
 
+  if (!HIKARU_ALLOWED_APP_IDS.includes(app_id as typeof HIKARU_ALLOWED_APP_IDS[number])) {
+    return jsonResponse({ error: `Invalid app_id. Must be one of: ${HIKARU_ALLOWED_APP_IDS.join(', ')}` }, 400)
+  }
+
+  let verifiedUserId: string | null = null
+  const hasSuppliedUserId = user_id !== undefined && user_id !== null && String(user_id).trim() !== ''
+
+  if (hasSuppliedUserId) {
+    const authToken = extractAuthToken(req, body)
+    if (!authToken || !client_type) {
+      return jsonResponse({ error: 'client_type and access_token (or Authorization Bearer token) are required when user_id is supplied' }, 401)
+    }
+    const verifiedUser = await verifyClientToken(client_type, authToken)
+    if (!verifiedUser) {
+      return jsonResponse({ error: 'Invalid or expired access token' }, 401)
+    }
+    if (String(user_id).trim() !== verifiedUser.provider_user_id) {
+      return jsonResponse({ error: 'user_id does not match authenticated OAuth user' }, 403)
+    }
+    verifiedUserId = verifiedUser.provider_user_id
+  }
+
   const { data: announcement } = await supabase
     .from('announcements')
-    .select('id')
+    .select('id, status, expires_at')
     .eq('id', announcementId)
     .single()
 
@@ -837,11 +859,16 @@ async function handleMarkViewed(supabase: any, announcementId: number, req: Requ
     return jsonResponse({ error: 'Announcement not found' }, 404)
   }
 
+  const isExpired = announcement.expires_at && new Date(announcement.expires_at) <= new Date()
+  if (announcement.status !== 'published' || isExpired) {
+    return jsonResponse({ error: 'Announcement not found' }, 404)
+  }
+
   await supabase
     .from('announcement_views')
     .insert({
       announcement_id: announcementId,
-      user_id: user_id || null,
+      user_id: verifiedUserId,
       app_id
     })
 
@@ -849,8 +876,11 @@ async function handleMarkViewed(supabase: any, announcementId: number, req: Requ
 }
 
 async function handleMarkRead(supabase: any, announcementId: number, req: Request) {
-  const body = await req.json()
+  const body = await req.json().catch(() => ({}))
   const { client_type, app_id = HIKARU_APP_ID } = body
+  if (!HIKARU_ALLOWED_APP_IDS.includes(app_id as typeof HIKARU_ALLOWED_APP_IDS[number])) {
+    return jsonResponse({ error: `Invalid app_id. Must be one of: ${HIKARU_ALLOWED_APP_IDS.join(', ')}` }, 400)
+  }
   const authToken = extractAuthToken(req, body)
   if (!authToken || !client_type) {
     return jsonResponse({ error: 'client_type and access_token are required to mark announcements read' }, 401)

@@ -34,7 +34,9 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     )
 
-    const { action, client_type, access_token, target_user_id, comment_id, reason, severity, duration, shadow_ban } = await req.json()
+    const reqBody = await req.json()
+    const { action, client_type, target_user_id, comment_id, reason, severity, duration, shadow_ban } = reqBody
+    const access_token = extractAuthToken(req, reqBody)
 
     // All moderation actions require client authentication
     if (!client_type || !access_token) {

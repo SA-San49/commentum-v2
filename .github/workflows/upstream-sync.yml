@@ -63,8 +63,12 @@ jobs:
       - name: Test merge and detect conflicts before applying
         id: merge_test
         if: steps.check.outputs.behind_count != '0'
+        env:
+          UPSTREAM_SHORT: ${{ steps.check.outputs.upstream_short }}
+          BEHIND_COUNT: ${{ steps.check.outputs.behind_count }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          BRANCH="upstream-sync/${{ steps.check.outputs.upstream_short }}"
+          BRANCH="upstream-sync/$UPSTREAM_SHORT"
           echo "sync_branch=$BRANCH" >> "$GITHUB_OUTPUT"
 
           # Check if a sync branch for this exact upstream SHA already exists
@@ -121,15 +125,15 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            echo "Dry run complete: clean merge verified for ${{ steps.check.outputs.behind_count }} commit(s). No branch or PR created." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run complete: clean merge verified for $BEHIND_COUNT commit(s). No branch or PR created." >> "$GITHUB_STEP_SUMMARY"
             git merge --abort || true
             git checkout main
             git branch -D "$BRANCH"
             exit 0
           fi
 
-          git commit -m "chore(upstream-sync): merge commentum/commentum-v2@${{ steps.check.outputs.upstream_short }}"
+          git commit -m "chore(upstream-sync): merge commentum/commentum-v2@$UPSTREAM_SHORT"
           # Safe non-destructive push to a new review branch only (never force-push, never push to upstream)
           git push origin "$BRANCH"
 

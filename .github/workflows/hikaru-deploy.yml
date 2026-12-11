@@ -41,9 +41,13 @@ jobs:
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REFV2 }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          CONFIRM_TARGET_REF: ${{ inputs.confirm_target_ref }}
+          DEPLOY_FUNCTIONS: ${{ inputs.deploy_functions }}
+          DRY_RUN_MIGRATIONS: ${{ inputs.dry_run_migrations }}
+          RUN_MIGRATIONS: ${{ inputs.run_migrations }}
         run: |
           EXPECTED_REF="zlozrvndksllbijznuho"
-          if [ "${{ inputs.confirm_target_ref }}" != "$EXPECTED_REF" ]; then
+          if [ "$CONFIRM_TARGET_REF" != "$EXPECTED_REF" ]; then
             echo "Deployment aborted: confirm_target_ref must match $EXPECTED_REF (hikaru-commentum)."
             exit 1
           fi
@@ -59,11 +63,11 @@ jobs:
             echo "Deployment aborted: SUPABASE_PROJECT_REFV2 secret does not match hikaru-commentum ($EXPECTED_REF)."
             exit 1
           fi
-          if { [ "${{ inputs.run_migrations }}" = "true" ] || [ "${{ inputs.dry_run_migrations }}" = "true" ]; } && [ -z "$SUPABASE_DB_PASSWORD" ]; then
+          if { [ "$RUN_MIGRATIONS" = "true" ] || [ "$DRY_RUN_MIGRATIONS" = "true" ]; } && [ -z "$SUPABASE_DB_PASSWORD" ]; then
             echo "Missing required secret: SUPABASE_DB_PASSWORD"
             exit 1
           fi
-          if [ "${{ inputs.deploy_functions }}" != "true" ] && [ "${{ inputs.run_migrations }}" != "true" ] && [ "${{ inputs.dry_run_migrations }}" != "true" ]; then
+          if [ "$DEPLOY_FUNCTIONS" != "true" ] && [ "$RUN_MIGRATIONS" != "true" ] && [ "$DRY_RUN_MIGRATIONS" != "true" ]; then
             echo "Nothing selected to deploy (deploy_functions, dry_run_migrations, and run_migrations are all false)."
             exit 0
           fi
