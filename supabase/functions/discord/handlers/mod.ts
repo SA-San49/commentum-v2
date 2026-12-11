@@ -9,7 +9,7 @@ import { createModalResponse, createDiscordResponse } from '../utils.ts'
 import { queueFcmNotification } from '../../shared/fcmNotifications.ts'
 import { queueDiscordNotification } from '../../shared/discordNotifications.ts'
 import { getDanModAuth, danDeleteComment } from '../../shared/dantotsuClient.ts'
-import { getUserRole } from '../../shared/auth.ts'
+import { getUserRole, canModerate, resolveEffectiveTargetRole, STAFF_ROLES } from '../../shared/auth.ts'
 
 // Discord interaction types
 const InteractionType = {
@@ -46,6 +46,14 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
 
   const userRole = await resolveRole(supabase, userId, registration)
 
+  // Enforce staff authorization on ALL moderation modal submissions
+  if (!(STAFF_ROLES as readonly string[]).includes(userRole)) {
+    return new Response(
+      JSON.stringify({ type: 4, data: { content: '❌ Insufficient permissions for moderation actions.', flags: 64 } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
+  }
+
   // Extract reason from modal input
   let reason = ''
   for (const component of components) {
@@ -78,9 +86,15 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
         const commentId = id1
         const { data: comment } = await supabase
           .from('comments')
-          .select('id, user_id, username, client_type, content, media_id, media_type, media_title')
+          .select('id, user_id, user_role, username, client_type, content, media_id, media_type, media_title')
           .eq('id', commentId)
           .single()
+        if (comment && String(comment.user_id) !== String(registration?.platform_user_id || userId)) {
+          const effectiveAuthorRole = await resolveEffectiveTargetRole(supabase, comment.user_id, comment.user_role)
+          if (!canModerate(userRole, effectiveAuthorRole)) {
+            return createDiscordResponse('❌ Cannot delete comment from a user with equal or higher role.', true)
+          }
+        }
         const { error } = await supabase
           .from('comments')
           .update({ deleted: true, deleted_at: new Date().toISOString(), deleted_by: userId })
@@ -148,6 +162,10 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
       case 'modal_warn': {
         // modal_warn:userId
         const targetUserId = id1
+        const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, targetUserId)
+        if (!canModerate(userRole, effectiveTargetRole)) {
+          return createDiscordResponse('❌ Cannot warn a user with equal or higher role.', true)
+        }
         const { data: targetUsers } = await supabase
           .from('commentum_users')
           .select('commentum_client_type, commentum_user_warnings')
@@ -193,6 +211,10 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
       case 'modal_mute': {
         // modal_mute:userId
         const targetUserId = id1
+        const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, targetUserId)
+        if (!canModerate(userRole, effectiveTargetRole)) {
+          return createDiscordResponse('❌ Cannot mute a user with equal or higher role.', true)
+        }
         const muteUntil = new Date(Date.now() + 24 * 60 * 60 * 1000) // 24 hours
 
         // Mute user across all platforms
@@ -238,7 +260,14 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
 
       case 'modal_ban': {
         // modal_ban:userId
+        if (!['admin', 'super_admin', 'app_owner', 'owner'].includes(userRole)) {
+          return createDiscordResponse('❌ Only administrators can ban users.', true)
+        }
         const targetUserId = id1
+        const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, targetUserId)
+        if (!canModerate(userRole, effectiveTargetRole)) {
+          return createDiscordResponse('❌ Cannot ban a user with equal or higher role.', true)
+        }
 
         // Ban user across all platforms
         const { data: targetUsers } = await supabase
@@ -285,6 +314,10 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
         // modal_del_warn:commentId:userId
         const commentId = id1
         const targetUserId = id2
+        const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, targetUserId)
+        if (!canModerate(userRole, effectiveTargetRole)) {
+          return createDiscordResponse('❌ Cannot moderate a user with equal or higher role.', true)
+        }
 
         // Delete comment
         const { data: comment } = await supabase
@@ -361,8 +394,15 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
 
       case 'modal_del_ban': {
         // modal_del_ban:commentId:userId
+        if (!['admin', 'super_admin', 'app_owner', 'owner'].includes(userRole)) {
+          return createDiscordResponse('❌ Only administrators can ban users.', true)
+        }
         const commentId = id1
         const targetUserId = id2
+        const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, targetUserId)
+        if (!canModerate(userRole, effectiveTargetRole)) {
+          return createDiscordResponse('❌ Cannot ban a user with equal or higher role.', true)
+        }
 
         // Delete comment
         const { data: comment } = await supabase

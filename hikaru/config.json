@@ -40,5 +40,20 @@
     },
     "additiveHardeningMigration": "supabase/migrations/053_hikaru_rls_and_security_hardening.sql",
     "sharedConfigModule": "supabase/functions/shared/hikaruConfig.ts"
+  },
+  "ownership": {
+    "initialGlobalOwner": {
+      "dashboardUsername": "hikaru",
+      "displayName": "Hikaru",
+      "role": "owner",
+      "linkedProvider": "anilist",
+      "linkedProviderUserId": "7681631",
+      "linkedProviderUsername": "San121w"
+    },
+    "protectedOwnerProviderIds": [
+      "7681631"
+    ],
+    "recoveryEndpoint": "POST /functions/v1/announcements/auth/owner-recovery",
+    "scopeNote": "Application-level Commentum ownership only; separate from Supabase, GitHub, and OAuth provider account ownership."
   }
 }

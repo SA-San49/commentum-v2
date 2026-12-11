@@ -1,6 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
-import { verifyAdminAccess, getUserRole, canModerate, getDisplayRole, extractAuthToken } from '../shared/auth.ts'
+import { verifyAdminAccess, getUserRole, canModerate, getDisplayRole, extractAuthToken, resolveEffectiveTargetRole } from '../shared/auth.ts'
 import { verifyClientToken, VerifiedUser } from '../shared/clientAuth.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
 import { queueFcmNotification } from '../shared/fcmNotifications.ts'
@@ -71,7 +71,7 @@ serve(async (req) => {
     if (!adminVerification.valid) {
       return new Response(
         JSON.stringify({ error: adminVerification.reason || 'Insufficient permissions' }),
-        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
 
@@ -556,9 +556,10 @@ async function handleWarnUser(supabase: any, params: any) {
   const targetUsername = targetUsers[0]?.commentum_username || target_user_id
   const userNotes = targetUsers?.[0]?.commentum_user_notes || ''
 
-  // Check permissions across all platforms (can't moderate users with equal or higher role)
+  // Check permissions across all platforms & global owner registry
   for (const user of targetUsers) {
-    if (!canModerate(moderatorRole, user.commentum_user_role)) {
+    const effectiveRole = await resolveEffectiveTargetRole(supabase, target_user_id, user.commentum_user_role)
+    if (!canModerate(moderatorRole, effectiveRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot moderate user with equal or higher role' }),
         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -684,10 +685,10 @@ async function handleWarnUser(supabase: any, params: any) {
 }
 
 async function handleBanUser(supabase: any, params: any) {
-  const { target_user_id, moderator_id, reason, shadow_ban, moderatorRole, verifiedUser } = params
+  const { target_user_id, moderator_id, reason, shadow_ban, duration, moderatorRole, verifiedUser } = params
 
-  // Only admin and super_admin can ban
-  if (!['admin', 'super_admin', 'owner'].includes(moderatorRole)) {
+  // Only admin, super_admin, app_owner, or owner can ban
+  if (!['admin', 'super_admin', 'app_owner', 'owner'].includes(moderatorRole)) {
     return new Response(
       JSON.stringify({ error: 'Admin permissions required to ban users' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -707,9 +708,10 @@ async function handleBanUser(supabase: any, params: any) {
     )
   }
 
-  // Check permissions across all platforms
+  // Check permissions across all platforms & global owner registry
   for (const user of targetUsers) {
-    if (!canModerate(moderatorRole, user.commentum_user_role)) {
+    const effectiveRole = await resolveEffectiveTargetRole(supabase, target_user_id, user.commentum_user_role)
+    if (!canModerate(moderatorRole, effectiveRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot ban user with equal or higher role' }),
         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -784,7 +786,7 @@ async function handleUnbanUser(supabase: any, params: any) {
   const { target_user_id, moderator_id, reason, moderatorRole, verifiedUser } = params
 
   // Only admin and super_admin can unban
-  if (!['admin', 'super_admin', 'owner'].includes(moderatorRole)) {
+  if (!['admin', 'super_admin', 'app_owner', 'owner'].includes(moderatorRole)) {
     return new Response(
       JSON.stringify({ error: 'Admin permissions required to unban users' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -866,7 +868,7 @@ async function handleUnbanUser(supabase: any, params: any) {
 async function handleUnwarnUser(supabase: any, params: any) {
   const { target_user_id, moderator_id, reason, moderatorRole, verifiedUser } = params
 
-  if (!['moderator', 'admin', 'super_admin', 'owner'].includes(moderatorRole)) {
+  if (!['moderator', 'admin', 'super_admin', 'app_owner', 'owner'].includes(moderatorRole)) {
     return new Response(
       JSON.stringify({ error: 'Moderator permissions required to unwarn users' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -888,9 +890,10 @@ async function handleUnwarnUser(supabase: any, params: any) {
 
   const targetUsername = targetUsers[0]?.commentum_username || target_user_id
 
-  // Check permissions
+  // Check permissions using authoritative effective role
   for (const user of targetUsers) {
-    if (!canModerate(moderatorRole, user.commentum_user_role)) {
+    const effectiveRole = await resolveEffectiveTargetRole(supabase, target_user_id, user.commentum_user_role)
+    if (!canModerate(moderatorRole, effectiveRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot moderate user with equal or higher role' }),
         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -966,7 +969,7 @@ async function handleUnwarnUser(supabase: any, params: any) {
 async function handleMuteUser(supabase: any, params: any) {
   const { target_user_id, moderator_id, reason, duration, moderatorRole, verifiedUser } = params
 
-  if (!['moderator', 'admin', 'super_admin', 'owner'].includes(moderatorRole)) {
+  if (!['moderator', 'admin', 'super_admin', 'app_owner', 'owner'].includes(moderatorRole)) {
     return new Response(
       JSON.stringify({ error: 'Moderator permissions required to mute users' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -989,7 +992,8 @@ async function handleMuteUser(supabase: any, params: any) {
   const userNotes = targetUsers?.[0]?.commentum_user_notes || ''
 
   for (const user of targetUsers) {
-    if (!canModerate(moderatorRole, user.commentum_user_role)) {
+    const effectiveRole = await resolveEffectiveTargetRole(supabase, target_user_id, user.commentum_user_role)
+    if (!canModerate(moderatorRole, effectiveRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot mute user with equal or higher role' }),
         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -1065,7 +1069,7 @@ async function handleMuteUser(supabase: any, params: any) {
 async function handleUnmuteUser(supabase: any, params: any) {
   const { target_user_id, moderator_id, reason, moderatorRole, verifiedUser } = params
 
-  if (!['moderator', 'admin', 'super_admin', 'owner'].includes(moderatorRole)) {
+  if (!['moderator', 'admin', 'super_admin', 'app_owner', 'owner'].includes(moderatorRole)) {
     return new Response(
       JSON.stringify({ error: 'Moderator permissions required to unmute users' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }

@@ -274,7 +274,7 @@ serve(async (req) => {
       if (!adminVerification.valid) {
         return new Response(
           JSON.stringify({ error: adminVerification.reason || 'Insufficient permissions' }),
-          { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
       userRole = adminVerification.role
@@ -1163,6 +1163,16 @@ async function handleModDeleteComment(supabase: any, params: any) {
       JSON.stringify({ error: 'Comment already deleted' }),
       { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
+  }
+
+  if (String(comment.user_id) !== String(user_id)) {
+    const targetRole = await resolveEffectiveTargetRole(supabase, comment.user_id, comment.user_role)
+    if (!canModerate(userRole, targetRole)) {
+      return new Response(
+        JSON.stringify({ error: 'Cannot delete a comment authored by a user with equal or higher role' }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
   }
 
   const { data: deletedComment, error } = await supabase

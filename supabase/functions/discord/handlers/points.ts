@@ -1,5 +1,5 @@
 import { createErrorResponse, createEmbedResponse } from '../utils.ts'
-import { canModerate } from '../../shared/auth.ts'
+import { canModerate, resolveEffectiveTargetRole } from '../../shared/auth.ts'
 
 // /points_give, /points_deduct, /points_check, /points_undo
 // Backed by user_point_adjustments + adjust_user_points() (migration 052).
@@ -127,7 +127,8 @@ async function giveOrDeduct(
     const t = await resolveTarget(supabase, String(userId), platform)
     if ('error' in t) return createErrorResponse(t.error)
 
-    if (kind === 'deduct' && !canModerate(userRole, t.role)) {
+    const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, t.userId, t.role)
+    if (kind === 'deduct' && !canModerate(userRole, effectiveTargetRole)) {
       return createErrorResponse('Cannot deduct points from a user with equal or higher role.')
     }
 

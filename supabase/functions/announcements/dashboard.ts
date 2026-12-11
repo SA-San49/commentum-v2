@@ -1273,12 +1273,12 @@ export function renderAnnouncementDashboard(): string {
 
         <div class="form-group">
           <label class="form-label">Master Username</label>
-          <input type="text" id="setupUsername" class="form-control" value="hikaru_owner">
+          <input type="text" id="setupUsername" class="form-control" value="hikaru">
         </div>
 
         <div class="form-group">
           <label class="form-label">Display Name</label>
-          <input type="text" id="setupDisplayName" class="form-control" value="Hikaru Owner">
+          <input type="text" id="setupDisplayName" class="form-control" value="Hikaru">
         </div>
 
         <div class="form-group">
@@ -1288,7 +1288,7 @@ export function renderAnnouncementDashboard(): string {
 
         <div class="form-group">
           <label class="form-label">Linked AniList User ID (Optional)</label>
-          <input type="text" id="setupLinkedId" class="form-control" value="" placeholder="Optional AniList user ID">
+          <input type="text" id="setupLinkedId" class="form-control" value="7681631" placeholder="AniList user ID (e.g., 7681631)">
           <span style="font-size:11px; color:var(--text-muted);">Links your profile and binds permissions automatically.</span>
         </div>
 
@@ -1334,7 +1334,7 @@ export function renderAnnouncementDashboard(): string {
       <div class="modal-body">
         <div class="form-group">
           <label class="form-label">Username</label>
-          <input type="text" id="loginUsername" class="form-control" placeholder="e.g., hikaru_owner" autofocus>
+          <input type="text" id="loginUsername" class="form-control" placeholder="e.g., hikaru" autofocus>
         </div>
         <div class="form-group">
           <label class="form-label">Password</label>
@@ -1370,7 +1370,7 @@ export function renderAnnouncementDashboard(): string {
           <div style="display:flex; gap:14px; align-items:center; margin-bottom:14px;">
             <div class="user-avatar" id="accountAvatarPreview" style="width:48px; height:48px; font-size:18px;">S</div>
             <div style="flex:1;">
-              <div id="accountUsernameDisplay" style="font-weight:700; font-size:15px; color:#fff;">hikaru_owner</div>
+              <div id="accountUsernameDisplay" style="font-weight:700; font-size:15px; color:#fff;">hikaru</div>
               <div id="accountRoleDisplay" style="font-size:11.5px; color:var(--text-muted);">Role: Owner</div>
             </div>
           </div>
@@ -1831,8 +1831,8 @@ export function renderAnnouncementDashboard(): string {
         showToast('New passwords do not match.', 'error');
         return;
       }
-      if (new_password.length < 6) {
-        showToast('Password must be at least 6 characters.', 'error');
+      if (new_password.length < 8) {
+        showToast('Password must be at least 8 characters.', 'error');
         return;
       }
 
@@ -1850,6 +1850,9 @@ export function renderAnnouncementDashboard(): string {
         if (!res.ok || data.error) {
           showToast(data.error || 'Failed to change password', 'error');
         } else {
+          if (data.token) {
+            localStorage.setItem('hikaru_session_token', data.token);
+          }
           showToast('Password changed successfully!', 'success');
           document.getElementById('accCurrentPass').value = '';
           document.getElementById('accNewPass').value = '';
@@ -2054,10 +2057,11 @@ export function renderAnnouncementDashboard(): string {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            username: username || 'hikaru_owner',
-            display_name: displayName || 'Hikaru Owner',
-            linked_user_id: linkedId || '',
+            username: username || 'hikaru',
+            display_name: displayName || 'Hikaru',
+            linked_user_id: linkedId || '7681631',
             linked_client_type: 'anilist',
+            linked_username: 'San121w',
             setup_key: setupKey,
             password: password
           })

@@ -1,6 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
-import { verifyAdminAccess, getDisplayRole, extractAuthToken } from '../shared/auth.ts'
+import { verifyAdminAccess, getDisplayRole, extractAuthToken, canModerate, resolveEffectiveTargetRole } from '../shared/auth.ts'
 import { verifyClientToken } from '../shared/clientAuth.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
 import { queueFcmNotification } from '../shared/fcmNotifications.ts'
@@ -66,17 +66,18 @@ serve(async (req) => {
         return await handleCreateReport(supabase, { comment_id, reporter_info: verifiedReporterInfo, reason, notes, token: anilist_token || authToken })
       }
       
-      case 'resolve':
+      case 'resolve': {
+        const resolveToken = extractAuthToken(req, reqBody)
         // Resolve requires admin authentication via client token
-        if (!client_type || !access_token) {
+        if (!client_type || !resolveToken) {
           return new Response(
-            JSON.stringify({ error: 'client_type and access_token are required to resolve reports' }),
+            JSON.stringify({ error: 'client_type and access_token (or Authorization Bearer token) are required to resolve reports' }),
             { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           )
         }
 
         // Verify the client token with the provider API
-        const verifiedUser = await verifyClientToken(client_type, access_token)
+        const verifiedUser = await verifyClientToken(client_type, resolveToken)
         if (!verifiedUser) {
           return new Response(
             JSON.stringify({ error: 'Invalid or expired access token' }),
@@ -98,23 +99,25 @@ serve(async (req) => {
         if (!adminVerification.valid) {
           return new Response(
             JSON.stringify({ error: adminVerification.reason || 'Insufficient permissions' }),
-            { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           )
         }
 
         return await handleResolveReport(supabase, { comment_id, reporter_info, moderator_id, resolution, review_notes, delete_comment, verifiedUser, moderatorRole: adminVerification.role })
+      }
       
-      case 'get_queue':
+      case 'get_queue': {
+        const queueToken = extractAuthToken(req, reqBody)
         // Get queue requires admin authentication via client token
-        if (!client_type || !access_token) {
+        if (!client_type || !queueToken) {
           return new Response(
-            JSON.stringify({ error: 'client_type and access_token are required to view reports queue' }),
+            JSON.stringify({ error: 'client_type and access_token (or Authorization Bearer token) are required to view reports queue' }),
             { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           )
         }
 
         // Verify the client token with the provider API
-        const queueVerifiedUser = await verifyClientToken(client_type, access_token)
+        const queueVerifiedUser = await verifyClientToken(client_type, queueToken)
         if (!queueVerifiedUser) {
           return new Response(
             JSON.stringify({ error: 'Invalid or expired access token' }),
@@ -128,11 +131,12 @@ serve(async (req) => {
         if (!queueAdminVerification.valid) {
           return new Response(
             JSON.stringify({ error: queueAdminVerification.reason || 'Insufficient permissions' }),
-            { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           )
         }
 
         return await handleGetReportsQueue(supabase, { queueModeratorId, verifiedUser: queueVerifiedUser, moderatorRole: queueAdminVerification.role })
+      }
       
       default:
         return new Response(
@@ -424,6 +428,16 @@ async function handleResolveReport(supabase: any, params: any) {
       JSON.stringify({ error: 'Comment not found' }),
       { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
+  }
+
+  if (delete_comment && String(fullComment.user_id) !== String(moderator_id)) {
+    const authorRole = await resolveEffectiveTargetRole(supabase, fullComment.user_id, fullComment.user_role)
+    if (!canModerate(moderatorRole, authorRole)) {
+      return new Response(
+        JSON.stringify({ error: 'Cannot delete a comment authored by a user with equal or higher role' }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
   }
 
   const reports = JSON.parse(fullComment.reports || '[]')

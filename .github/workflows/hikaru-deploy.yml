@@ -32,6 +32,13 @@ on:
         type: string
         default: ""
 
+permissions:
+  contents: read
+
+concurrency:
+  group: hikaru-supabase-deploy
+  cancel-in-progress: false
+
 jobs:
   deploy-hikaru:
     runs-on: ubuntu-latest

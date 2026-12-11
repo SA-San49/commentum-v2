@@ -1,7 +1,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
-import { getUserRole, verifyAdminAccess, extractAuthToken, isAuthorizedSecretRequest } from '../shared/auth.ts'
-import { verifyClientToken } from '../shared/clientAuth.ts'
+import { getUserRole, verifyAdminAccess, extractAuthToken, isAuthorizedSecretRequest, STAFF_ROLES } from '../shared/auth.ts'
+import { verifyClientToken, normalizeClientType } from '../shared/clientAuth.ts'
 import { resolveUserBadges } from '../shared/badges.ts'
 import { getConfig, getConfigs } from '../shared/configCache.ts'
 import { checkRateLimits, rateLimitedResponse } from '../shared/rateLimit.ts'
@@ -42,7 +42,7 @@ serve(async (req) => {
 
     switch (action) {
       case 'get_user_points':
-        return await handleGetUserPoints(supabase, { user_info, client_type, target_user_id, target_client_type, requester_user_id, requester_client_type })
+        return await handleGetUserPoints(supabase, req, body, { user_info, client_type, target_user_id, target_client_type, requester_user_id, requester_client_type })
 
       case 'get_leaderboard':
         return await handleGetLeaderboard(supabase, { client_type: target_client_type, page, limit })
@@ -228,20 +228,20 @@ function resolveBonusTag(role?: string, roleBonus?: number, isInfinite?: boolean
  * - The requester is mod+ role
  * Otherwise, negative breakdown is stripped from the response.
  */
-async function handleGetUserPoints(supabase: any, params: any) {
-  const { user_info, client_type, target_user_id, target_client_type, requester_user_id, requester_client_type } = params
+async function handleGetUserPoints(supabase: any, req: Request, body: any, params: any) {
+  const { user_info, client_type, target_user_id, target_client_type, requester_client_type } = params
 
   let query_client_type: string
   let query_user_id: string
 
   // If target_user_id provided, look up that user
   if (target_user_id && target_client_type) {
-    query_client_type = target_client_type
-    query_user_id = target_user_id
+    query_client_type = normalizeClientType(target_client_type)
+    query_user_id = String(target_user_id)
   } else if (user_info?.user_id && client_type) {
     // Otherwise, look up the requesting user
-    query_client_type = client_type
-    query_user_id = user_info.user_id
+    query_client_type = normalizeClientType(client_type)
+    query_user_id = String(user_info.user_id)
   } else {
     return new Response(
       JSON.stringify({ error: 'Provide either (user_info + client_type) or (target_user_id + target_client_type)' }),
@@ -259,23 +259,32 @@ async function handleGetUserPoints(supabase: any, params: any) {
   if (error) {
     console.error('get_user_points RPC error:', error)
     return new Response(
-      JSON.stringify({ error: 'Failed to calculate points', details: error.message || error }),
+      JSON.stringify({ error: 'Failed to calculate points' }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
 
-  // Determine if requester can see full breakdown (including negatives)
-  const effectiveRequesterId = requester_user_id || user_info?.user_id
-  const effectiveRequesterClient = requester_client_type || client_type
-  const isSelf = effectiveRequesterId && String(effectiveRequesterId) === String(query_user_id) && effectiveRequesterClient === query_client_type
-  
-  let isModPlus = false
-  if (!isSelf && effectiveRequesterId && effectiveRequesterClient) {
-    const requesterRole = await getUserRole(supabase, effectiveRequesterId)
-    isModPlus = ['moderator', 'admin', 'super_admin', 'owner'].includes(requesterRole)
+  // Security: Only reveal private penalty breakdown (warnings, mod deletions, ban penalties)
+  // when the requester proves identity via a valid OAuth token as either self or staff.
+  // Never trust client-supplied requester_user_id or user_info.user_id without verification.
+  let canSeeFullBreakdown = false
+  const authToken = extractAuthToken(req, body)
+  const authClientType = requester_client_type || client_type || user_info?.client_type
+  if (authToken && authClientType) {
+    const verifiedRequester = await verifyClientToken(authClientType, authToken)
+    if (verifiedRequester) {
+      const normalizedAuthClient = normalizeClientType(authClientType)
+      const isVerifiedSelf =
+        verifiedRequester.provider_user_id === String(query_user_id) &&
+        normalizedAuthClient === query_client_type
+      if (isVerifiedSelf) {
+        canSeeFullBreakdown = true
+      } else {
+        const requesterRole = await getUserRole(supabase, verifiedRequester.provider_user_id)
+        canSeeFullBreakdown = STAFF_ROLES.includes(requesterRole as any)
+      }
+    }
   }
-
-  const canSeeFullBreakdown = isSelf || isModPlus
 
   // Strip negative breakdown if requester can't see it
   let responseData = { ...data }
@@ -585,7 +594,7 @@ async function handleClaimAdPoints(supabase: any, params: any) {
   if (error) {
     console.error('claim_ad_points RPC error:', error)
     return new Response(
-      JSON.stringify({ success: false, error: 'Failed to update points', details: error.message || error }),
+      JSON.stringify({ success: false, error: 'Failed to update points' }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
