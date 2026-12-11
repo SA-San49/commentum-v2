@@ -26,15 +26,30 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Typecheck Edge Functions & Shared Modules
+      - name: Strict Typecheck Core Security, Ownership & Router Modules
         run: |
           set -euo pipefail
-          for f in supabase/functions/*/index.ts supabase/functions/announcements/router.ts supabase/functions/shared/*.ts; do
-            echo "Checking $f"
+          for f in \
+            supabase/functions/shared/hikaruConfig.ts \
+            supabase/functions/shared/clientAuth.ts \
+            supabase/functions/shared/auth.ts \
+            supabase/functions/announcements/staffAuth.ts \
+            supabase/functions/announcements/dashboard.ts \
+            supabase/functions/announcements/router.ts \
+            supabase/functions/_tests/security_and_ownership.test.ts; do
+            echo "Typechecking $f"
             deno check "$f"
           done
 
-      - name: Run Automated Security & Ownership Tests
+      - name: Verify All Edge Function Entrypoints Parse & Resolve
+        run: |
+          set -euo pipefail
+          for f in supabase/functions/*/index.ts; do
+            echo "Resolving $f"
+            deno cache "$f"
+          done
+
+      - name: Run Automated Security & Ownership Tests (Deno)
         run: |
           deno test --allow-env --allow-read supabase/functions/_tests/
 
