@@ -1,0 +1,232 @@
+name: One-Way Upstream Sync (commentum/commentum-v2)
+
+on:
+  schedule:
+    # Daily at 04:00 UTC
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Check for upstream updates and conflicts without opening a PR"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout origin repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Configure read-only upstream remote
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/commentum/commentum-v2.git
+          # Enforce strict one-way sync: pushing to upstream is permanently disabled.
+          git remote set-url --push upstream DISABLED
+          git remote -v
+          git fetch upstream main --tags
+
+      - name: Check for incoming upstream commits
+        id: check
+        run: |
+          UPSTREAM_SHA=$(git rev-parse upstream/main)
+          UPSTREAM_SHORT=$(git rev-parse --short upstream/main)
+          ORIGIN_SHA=$(git rev-parse origin/main)
+          BEHIND_COUNT=$(git rev-list --count origin/main..upstream/main)
+
+          echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          echo "upstream_short=$UPSTREAM_SHORT" >> "$GITHUB_OUTPUT"
+          echo "origin_sha=$ORIGIN_SHA" >> "$GITHUB_OUTPUT"
+          echo "behind_count=$BEHIND_COUNT" >> "$GITHUB_OUTPUT"
+
+          if [ "$BEHIND_COUNT" -eq 0 ]; then
+            echo "Already up to date with commentum/commentum-v2@main ($UPSTREAM_SHORT)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Found $BEHIND_COUNT new commit(s) in commentum/commentum-v2@main (up to $UPSTREAM_SHORT)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Test merge and detect conflicts before applying
+        id: merge_test
+        if: steps.check.outputs.behind_count != '0'
+        run: |
+          BRANCH="upstream-sync/${{ steps.check.outputs.upstream_short }}"
+          echo "sync_branch=$BRANCH" >> "$GITHUB_OUTPUT"
+
+          # Check if a sync branch for this exact upstream SHA already exists
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            echo "branch_exists=true" >> "$GITHUB_OUTPUT"
+            echo "Sync branch $BRANCH already exists on origin; skipping duplicate branch creation." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "branch_exists=false" >> "$GITHUB_OUTPUT"
+
+          git checkout -b "$BRANCH" origin/main
+
+          set +e
+          git merge --no-commit --no-ff upstream/main
+          MERGE_EXIT=$?
+          set -e
+
+          CONFLICTS=$(git ls-files -u | awk '{print $4}' | sort -u)
+          if [ "$MERGE_EXIT" -ne 0 ] || [ -n "$CONFLICTS" ]; then
+            echo "has_conflicts=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "conflict_files<<EOF"
+              echo "$CONFLICTS"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+
+            echo "## Upstream Sync Stopped: Merge Conflicts Detected" >> "$GITHUB_STEP_SUMMARY"
+            echo "No changes were pushed and no force-push was attempted." >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            echo "$CONFLICTS" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+            git merge --abort || true
+            git checkout main
+            git branch -D "$BRANCH"
+            exit 0
+          fi
+
+          echo "has_conflicts=false" >> "$GITHUB_OUTPUT"
+
+          CHANGED_MIGRATIONS=$(git diff --cached --name-only -- 'supabase/migrations/**' || true)
+          CHANGED_FUNCTIONS=$(git diff --cached --name-only -- 'supabase/functions/**' || true)
+          CHANGED_HIKARU=$(git diff --cached --name-only -- 'hikaru/**' || true)
+
+          {
+            echo "changed_migrations<<EOF"
+            echo "$CHANGED_MIGRATIONS"
+            echo "EOF"
+            echo "changed_functions<<EOF"
+            echo "$CHANGED_FUNCTIONS"
+            echo "EOF"
+            echo "changed_hikaru<<EOF"
+            echo "$CHANGED_HIKARU"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "Dry run complete: clean merge verified for ${{ steps.check.outputs.behind_count }} commit(s). No branch or PR created." >> "$GITHUB_STEP_SUMMARY"
+            git merge --abort || true
+            git checkout main
+            git branch -D "$BRANCH"
+            exit 0
+          fi
+
+          git commit -m "chore(upstream-sync): merge commentum/commentum-v2@${{ steps.check.outputs.upstream_short }}"
+          # Safe non-destructive push to a new review branch only (never force-push, never push to upstream)
+          git push origin "$BRANCH"
+
+      - name: Report conflicts via GitHub Issue and stop
+        if: steps.merge_test.outputs.has_conflicts == 'true'
+        uses: actions/github-script@v7
+        env:
+          UPSTREAM_SHORT: ${{ steps.check.outputs.upstream_short }}
+          BEHIND_COUNT: ${{ steps.check.outputs.behind_count }}
+          CONFLICT_FILES: ${{ steps.merge_test.outputs.conflict_files }}
+        with:
+          script: |
+            const upstreamSha = process.env.UPSTREAM_SHORT || 'unknown';
+            const behindCount = process.env.BEHIND_COUNT || '0';
+            const conflictFiles = (process.env.CONFLICT_FILES || '').trim();
+            const fence = String.fromCharCode(96, 96, 96);
+            const title = '[Upstream Sync Conflict] commentum/commentum-v2@' + upstreamSha;
+            const body = [
+              '### One-Way Upstream Sync Stopped Due to Merge Conflicts',
+              '',
+              '- **Upstream**: commentum/commentum-v2@main (' + upstreamSha + ', ' + behindCount + ' new commit(s))',
+              '- **Action Taken**: Merge aborted safely. No changes were pushed and no force-push was executed.',
+              '',
+              '#### Conflicting Files',
+              fence,
+              conflictFiles || '(conflict list unavailable; inspect workflow logs)',
+              fence,
+              '',
+              '#### Manual Resolution Steps',
+              fence + 'bash',
+              'git fetch upstream main',
+              'git checkout -b upstream-sync/' + upstreamSha + ' origin/main',
+              'git merge --no-ff upstream/main',
+              '# Resolve conflicts while preserving hikaru/ customizations, then push the branch and open a PR.',
+              fence,
+            ].join('\n');
+
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+            });
+            const alreadyOpen = existing.data.find((i) => i.title === title);
+            if (!alreadyOpen) {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+              });
+            }
+            core.setFailed('Upstream sync halted due to merge conflicts with commentum/commentum-v2@' + upstreamSha + '.');
+
+      - name: Open Pull Request for clean upstream sync
+        if: >-
+          steps.check.outputs.behind_count != '0' &&
+          steps.merge_test.outputs.branch_exists == 'false' &&
+          steps.merge_test.outputs.has_conflicts == 'false' &&
+          inputs.dry_run != true
+        uses: actions/github-script@v7
+        env:
+          SYNC_BRANCH: ${{ steps.merge_test.outputs.sync_branch }}
+          UPSTREAM_SHORT: ${{ steps.check.outputs.upstream_short }}
+          BEHIND_COUNT: ${{ steps.check.outputs.behind_count }}
+          CHANGED_MIGRATIONS: ${{ steps.merge_test.outputs.changed_migrations }}
+          CHANGED_FUNCTIONS: ${{ steps.merge_test.outputs.changed_functions }}
+          CHANGED_HIKARU: ${{ steps.merge_test.outputs.changed_hikaru }}
+        with:
+          script: |
+            const branch = process.env.SYNC_BRANCH;
+            const upstreamSha = process.env.UPSTREAM_SHORT || 'unknown';
+            const behindCount = process.env.BEHIND_COUNT || '0';
+            const migrations = (process.env.CHANGED_MIGRATIONS || '').trim();
+            const functions = (process.env.CHANGED_FUNCTIONS || '').trim();
+            const hikaru = (process.env.CHANGED_HIKARU || '').trim();
+            const fence = String.fromCharCode(96, 96, 96);
+
+            const body = [
+              '### One-Way Upstream Sync Proposal',
+              '',
+              'Merges **' + behindCount + '** commit(s) from commentum/commentum-v2@main (up to ' + upstreamSha + ') into main. No conflicts were detected.',
+              '',
+              '#### Deployment Safety Review Checklist',
+              '- **SQL Migrations Changed**: ' + (migrations ? 'Yes — inspect before running migrations' : 'None'),
+              migrations ? fence + '\n' + migrations + '\n' + fence : '',
+              '- **Edge Functions Changed**: ' + (functions ? 'Yes — inspect env vars & auth checks before deploying' : 'None'),
+              functions ? fence + '\n' + functions + '\n' + fence : '',
+              '- **Hikaru Protected Files Touched**: ' + (hikaru || 'None'),
+              '',
+              '> Merging this PR updates your repository only. Supabase deployments remain strictly isolated to hikaru-commentum (zlozrvndksllbijznuho) and require manual workflow dispatch.',
+            ].filter(Boolean).join('\n');
+
+            await github.rest.pulls.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: 'chore(upstream-sync): sync commentum/commentum-v2@' + upstreamSha,
+              head: branch,
+              base: 'main',
+              body,
+            });

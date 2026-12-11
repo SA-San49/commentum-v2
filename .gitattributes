@@ -1,0 +1,4 @@
+# Protect Hikaru-isolated files during upstream merges
+hikaru/** merge=ours
+.github/workflows/upstream-sync.yml merge=ours
+.github/workflows/hikaru-deploy.yml merge=ours

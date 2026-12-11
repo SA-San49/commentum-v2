@@ -1,0 +1,24 @@
+{
+  "app": {
+    "name": "Hikaru",
+    "id": "hikaru",
+    "platform": "android",
+    "deepLinkScheme": "hikaru://"
+  },
+  "upstream": {
+    "repository": "commentum/commentum-v2",
+    "url": "https://github.com/commentum/commentum-v2",
+    "defaultBranch": "main",
+    "syncDirection": "one-way"
+  },
+  "supabase": {
+    "projectName": "hikaru-commentum",
+    "projectRef": "zlozrvndksllbijznuho",
+    "projectUrl": "https://zlozrvndksllbijznuho.supabase.co",
+    "requiredActionSecrets": [
+      "SUPABASE_ACCESS_TOKEN",
+      "SUPABASE_PROJECT_REFV2",
+      "SUPABASE_DB_PASSWORD"
+    ]
+  }
+}
