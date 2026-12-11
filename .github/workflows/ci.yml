@@ -103,7 +103,7 @@ jobs:
               if m:
                   in_run = True
                   run_indent = len(m.group(1))
-                  if "${{" in line and ("inputs." in line or "github.event.inputs." in line):
+                  if chr(36) + "{{" in line and ("inputs." in line or "github.event.inputs." in line):
                       raise AssertionError(f"Unsafe input interpolation in run: at line {lineno}")
                   continue
               if in_run:
@@ -112,7 +112,7 @@ jobs:
                   indent = len(line) - len(line.lstrip())
                   if indent <= run_indent:
                       in_run = False
-                  elif "${{" in line and ("inputs." in line or "github.event.inputs." in line):
+                  elif chr(36) + "{{" in line and ("inputs." in line or "github.event.inputs." in line):
                       raise AssertionError(f"Unsafe input interpolation in run: block at line {lineno}")
 
           print("OK: hikaru-deploy.yml isolation & input injection checks passed")
