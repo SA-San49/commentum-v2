@@ -1,3 +1,4 @@
+import { HIKARU_APP_LABEL, HIKARU_WEB_REDIRECT_BASE } from './hikaruConfig.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
 import { getLanguageName } from './translate.ts'
 
@@ -68,7 +69,7 @@ export interface DiscordNotificationData {
   voteScore?: number;
   notes?: string;
   dantotsuSync?: {
-    status?: 'synced' | 'dantotsu_origin' | 'anymex_only';
+    status?: 'synced' | 'dantotsu_origin' | 'hikaru_only' | 'anymex_only';
     dantotsuCommentId?: number | string;
   };
 }
@@ -539,7 +540,7 @@ async function sendDiscordNotificationInternal(supabase: any, data: DiscordNotif
           }
         } else {
           data.dantotsuSync = {
-            status: 'anymex_only',
+            status: 'hikaru_only',
           }
         }
       }
@@ -819,8 +820,8 @@ function buildNotificationContent(data: DiscordNotificationData): ContainerCompo
       dantotsuLine = `Dantotsu: Posted on Dantotsu (\`#${dantotsuInfo.dantotsuCommentId}\`)`
     } else if (dantotsuInfo.status === 'synced') {
       dantotsuLine = `Dantotsu: Synced (\`#${dantotsuInfo.dantotsuCommentId}\`)`
-    } else if (dantotsuInfo.status === 'anymex_only') {
-      dantotsuLine = `Dantotsu: AnymeX Only`
+    } else if (dantotsuInfo.status === 'hikaru_only' || dantotsuInfo.status === 'anymex_only') {
+      dantotsuLine = `Dantotsu: ${HIKARU_APP_LABEL} Only`
     }
   }
 
@@ -1144,17 +1145,16 @@ Event       — \`${data.type}\``
   return buildContainer([buildTextDisplay(content)], accentColor)
 }
 
-// Build View URL for View button
-// Discord link buttons require https:// — anymex:// deep links are rejected.
-// This points to the /open redirect route on your Flask server which bounces
-// the user to:  anymex://{source}/{type}/{id}#comment
-function buildDeepLinkUrl(data: DiscordNotificationData): string {
+// Build View URL for View button when DISCORD_DEEP_LINK_REDIRECT_URL is configured.
+// Discord link buttons require https:// and reject custom app schemes directly.
+function buildDeepLinkUrl(data: DiscordNotificationData): string | null {
+  if (!HIKARU_WEB_REDIRECT_BASE || !HIKARU_WEB_REDIRECT_BASE.startsWith('https://')) {
+    return null
+  }
   const clientType = data.comment?.client_type || data.media?.client_type || 'anilist'
   const mediaType  = data.comment?.media_type  || data.media?.type        || 'anime'
   const mediaId    = data.comment?.media_id    || data.media?.id          || ''
-
-  const base = 'https://anymex.duckdns.org:8081/open'
-  return `${base}?source=${clientType}&type=${mediaType}&id=${mediaId}`
+  return `${HIKARU_WEB_REDIRECT_BASE}?source=${encodeURIComponent(clientType)}&type=${encodeURIComponent(mediaType)}&id=${encodeURIComponent(mediaId)}`
 }
 
 // Build interactive buttons based on notification type
@@ -1172,17 +1172,20 @@ function buildInteractiveButtons(data: DiscordNotificationData): ActionRowCompon
         const isDeleted = data.comment?.deleted === true
         const deletedBy = data.comment?.deleted_by_username || data.comment?.deleted_by || null
         
-        rows.push(buildActionRow([
+        const commentRow = [
           buildButton(
             isDeleted ? `Already deleted by ${deletedBy || 'Unknown'}` : 'Delete', 
             BUTTON_STYLES.DANGER, 
             isDeleted ? undefined : `mod_delete:${data.comment.id}:${data.comment.user_id}`, 
             undefined, 
             '🗑️',
-            isDeleted // Disable button if already deleted
+            isDeleted
           ),
-          buildButton('View', BUTTON_STYLES.LINK, undefined, deepLinkUrl, '👁️'),
-        ]))
+        ]
+        if (deepLinkUrl) {
+          commentRow.push(buildButton('View', BUTTON_STYLES.LINK, undefined, deepLinkUrl, '👁️'))
+        }
+        rows.push(buildActionRow(commentRow))
         
         // User action buttons - check user status
         // Note: user_banned/user_muted_until/user_warnings are no longer on comments table,
@@ -1240,11 +1243,14 @@ function buildInteractiveButtons(data: DiscordNotificationData): ActionRowCompon
         const warnedBy = data.user?.warned_by_username || data.user?.warned_by || data.comment?.warned_by_username || data.comment?.warned_by || null
         const warningCount = data.user?.warnings || data.comment?.user_warnings || 0
         
-        rows.push(buildActionRow([
+        const reportRow = [
           buildButton('Approve', BUTTON_STYLES.SUCCESS, `report_approve:${data.comment.id}:${userId}`, undefined, '✅'),
           buildButton('Dismiss', BUTTON_STYLES.SECONDARY, `report_dismiss:${data.comment.id}`, undefined, '❌'),
-          buildButton('View', BUTTON_STYLES.LINK, undefined, deepLinkUrl, '👁️'),
-        ]))
+        ]
+        if (deepLinkUrl) {
+          reportRow.push(buildButton('View', BUTTON_STYLES.LINK, undefined, deepLinkUrl, '👁️'))
+        }
+        rows.push(buildActionRow(reportRow))
         rows.push(buildActionRow([
           buildButton(
             isDeleted ? `Deleted by ${deletedBy || 'Mod'}` : 'Delete & Warn', 
@@ -1314,15 +1320,13 @@ function buildInteractiveButtons(data: DiscordNotificationData): ActionRowCompon
       // Pin/Lock: Unpin/Unlock buttons
       if (data.comment?.id) {
         if (data.type === 'comment_pinned') {
-          rows.push(buildActionRow([
-            buildButton('Unpin', BUTTON_STYLES.SECONDARY, `mod_unpin:${data.comment.id}`, undefined, '📍'),
-            buildButton('View', BUTTON_STYLES.LINK, undefined, deepLinkUrl, '👁️'),
-          ]))
+          const pinRow = [buildButton('Unpin', BUTTON_STYLES.SECONDARY, `mod_unpin:${data.comment.id}`, undefined, '📍')]
+          if (deepLinkUrl) pinRow.push(buildButton('View', BUTTON_STYLES.LINK, undefined, deepLinkUrl, '👁️'))
+          rows.push(buildActionRow(pinRow))
         } else {
-          rows.push(buildActionRow([
-            buildButton('Unlock', BUTTON_STYLES.SUCCESS, `mod_unlock:${data.comment.id}`, undefined, '🔓'),
-            buildButton('View', BUTTON_STYLES.LINK, undefined, deepLinkUrl, '👁️'),
-          ]))
+          const unlockRow = [buildButton('Unlock', BUTTON_STYLES.SUCCESS, `mod_unlock:${data.comment.id}`, undefined, '🔓')]
+          if (deepLinkUrl) unlockRow.push(buildButton('View', BUTTON_STYLES.LINK, undefined, deepLinkUrl, '👁️'))
+          rows.push(buildActionRow(unlockRow))
         }
       }
       break

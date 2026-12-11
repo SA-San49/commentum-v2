@@ -1,6 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
-import { verifyAdminAccess, getDisplayRole } from '../shared/auth.ts'
+import { verifyAdminAccess, getDisplayRole, extractAuthToken } from '../shared/auth.ts'
 import { verifyClientToken } from '../shared/clientAuth.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
 import { queueFcmNotification } from '../shared/fcmNotifications.ts'
@@ -16,7 +16,7 @@ import {
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
 serve(async (req) => {
@@ -30,16 +30,40 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     )
 
-    const { action, comment_id, reporter_info, reason, notes, client_type, access_token, resolution, review_notes, delete_comment, token, anilist_token } = await req.json()
-
+    const reqBody = await req.json()
+    const { action, comment_id, reporter_info, reason, notes, client_type, access_token, resolution, review_notes, delete_comment, token, anilist_token } = reqBody
     switch (action) {
       case 'create': {
-        const reporterId = reporter_info?.user_id
-        if (reporterId) {
-          const restriction = await getActiveRestriction(supabase, reporterId, reporter_info?.client_type || client_type)
-          if (restriction) return restrictionResponse(restriction, corsHeaders)
+        const authToken = extractAuthToken(req, reqBody)
+        const reporterClientType = client_type || reporter_info?.client_type
+        if (!authToken || !reporterClientType) {
+          return new Response(
+            JSON.stringify({ error: 'client_type and access_token are required to file a report' }),
+            { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          )
         }
-        return await handleCreateReport(supabase, { comment_id, reporter_info, reason, notes, token: anilist_token || token || access_token })
+        const verifiedReporter = await verifyClientToken(reporterClientType, authToken)
+        if (!verifiedReporter) {
+          return new Response(
+            JSON.stringify({ error: 'Invalid or expired access token' }),
+            { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          )
+        }
+        if (reporter_info?.user_id && String(reporter_info.user_id) !== verifiedReporter.provider_user_id) {
+          return new Response(
+            JSON.stringify({ error: 'reporter_info.user_id does not match authenticated OAuth user' }),
+            { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          )
+        }
+        const verifiedReporterInfo = {
+          user_id: verifiedReporter.provider_user_id,
+          username: verifiedReporter.username,
+          avatar: verifiedReporter.avatar_url || reporter_info?.avatar,
+          client_type: reporterClientType,
+        }
+        const restriction = await getActiveRestriction(supabase, verifiedReporter.provider_user_id, reporterClientType)
+        if (restriction) return restrictionResponse(restriction, corsHeaders)
+        return await handleCreateReport(supabase, { comment_id, reporter_info: verifiedReporterInfo, reason, notes, token: anilist_token || authToken })
       }
       
       case 'resolve':

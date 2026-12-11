@@ -235,7 +235,8 @@ async function fetchIdsFromSimkl(
   simklId: string | number,
   category: 'anime' | 'manga' | 'movie' | 'tv'
 ): Promise<{ anilist?: number; mal?: number } | null> {
-  const simklKey = Deno.env.get('SIMKL_CLIENT_ID') || 'c2049d5c1813f8bbbe21b4a9f2a96934c919799ee51011689ea5b8aa9d91f2e4'
+  const simklKey = Deno.env.get('SIMKL_CLIENT_ID')
+  if (!simklKey) return null
   
   let endpoint = 'anime'
   if (category === 'movie') endpoint = 'movies'

@@ -1,5 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
+import { HIKARU_BACKUP_FILENAME } from '../shared/hikaruConfig.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -158,7 +159,7 @@ serve(async (req) => {
       headers: {
         ...corsHeaders,
         'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': 'attachment; filename="anymex_global_db.csv"',
+        'Content-Disposition': `attachment; filename="${HIKARU_BACKUP_FILENAME}"`,
         'X-Total-Count': String(allComments.length),
       },
     })

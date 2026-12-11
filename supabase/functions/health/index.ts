@@ -1,6 +1,5 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
-
-const BASE_URL = 'http://anymex.duckdns.org:8000/functions/v1'
+import { getHikaruHealthBaseUrl } from '../shared/hikaruConfig.ts'
 
 const ENDPOINTS = [
   {
@@ -69,7 +68,19 @@ const ENDPOINTS = [
   },
 ]
 
-serve(async (_req) => {
+serve(async (req) => {
+  if (req.method === 'OPTIONS') {
+    return new Response('ok', { headers: { 'Access-Control-Allow-Origin': '*' } })
+  }
+
+  const BASE_URL = getHikaruHealthBaseUrl()
+  if (!BASE_URL) {
+    return new Response(
+      JSON.stringify({ overall: 'unconfigured', error: 'SUPABASE_URL or HEALTH_CHECK_BASE_URL is not configured' }),
+      { status: 503, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
+    )
+  }
+
   const results = await Promise.all(
     ENDPOINTS.map(async (ep) => {
       const start = Date.now()

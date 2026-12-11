@@ -5,8 +5,8 @@ name: Hikaru Supabase Deployment (Manual Only)
 #   Project ref:  zlozrvndksllbijznuho
 #   Project URL:  https://zlozrvndksllbijznuho.supabase.co
 #
-# Never runs automatically on push. Both Edge Functions and SQL Migrations
-# require explicit manual workflow_dispatch approval.
+# Never runs automatically on push. Edge Functions, dry-run checks, and SQL
+# migrations all require explicit manual workflow_dispatch approval.
 
 on:
   workflow_dispatch:
@@ -16,8 +16,13 @@ on:
         required: true
         type: boolean
         default: false
+      dry_run_migrations:
+        description: "Validate SQL migrations with supabase db push --dry-run (no DB writes)"
+        required: true
+        type: boolean
+        default: false
       run_migrations:
-        description: "Push SQL migrations to hikaru-commentum (inspect first!)"
+        description: "Push SQL migrations to hikaru-commentum (inspect & dry-run first!)"
         required: true
         type: boolean
         default: false
@@ -38,48 +43,72 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           EXPECTED_REF="zlozrvndksllbijznuho"
-
           if [ "${{ inputs.confirm_target_ref }}" != "$EXPECTED_REF" ]; then
             echo "Deployment aborted: confirm_target_ref must match $EXPECTED_REF (hikaru-commentum)."
             exit 1
           fi
-
           if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
             echo "Missing required secret: SUPABASE_ACCESS_TOKEN"
             exit 1
           fi
-
           if [ -z "$SUPABASE_PROJECT_REF" ]; then
             echo "Missing required secret: SUPABASE_PROJECT_REFV2"
             exit 1
           fi
-
           if [ "$SUPABASE_PROJECT_REF" != "$EXPECTED_REF" ]; then
             echo "Deployment aborted: SUPABASE_PROJECT_REFV2 secret does not match hikaru-commentum ($EXPECTED_REF)."
             exit 1
           fi
-
-          if [ "${{ inputs.run_migrations }}" = "true" ] && [ -z "$SUPABASE_DB_PASSWORD" ]; then
+          if { [ "${{ inputs.run_migrations }}" = "true" ] || [ "${{ inputs.dry_run_migrations }}" = "true" ]; } && [ -z "$SUPABASE_DB_PASSWORD" ]; then
             echo "Missing required secret: SUPABASE_DB_PASSWORD"
             exit 1
           fi
-
-          if [ "${{ inputs.deploy_functions }}" != "true" ] && [ "${{ inputs.run_migrations }}" != "true" ]; then
-            echo "Nothing selected to deploy (both deploy_functions and run_migrations are false)."
+          if [ "${{ inputs.deploy_functions }}" != "true" ] && [ "${{ inputs.run_migrations }}" != "true" ] && [ "${{ inputs.dry_run_migrations }}" != "true" ]; then
+            echo "Nothing selected to deploy (deploy_functions, dry_run_migrations, and run_migrations are all false)."
             exit 0
           fi
-
           echo "Target verified: hikaru-commentum ($EXPECTED_REF)"
 
       - name: Checkout repository
-        if: inputs.deploy_functions == true || inputs.run_migrations == true
+        if: inputs.deploy_functions == true || inputs.dry_run_migrations == true || inputs.run_migrations == true
         uses: actions/checkout@v4
 
       - name: Setup Supabase CLI
-        if: inputs.deploy_functions == true || inputs.run_migrations == true
+        if: inputs.deploy_functions == true || inputs.dry_run_migrations == true || inputs.run_migrations == true
         uses: supabase/setup-cli@v1
         with:
           version: latest
+
+      - name: Verify migration sequence uniqueness
+        if: inputs.dry_run_migrations == true || inputs.run_migrations == true
+        run: |
+          DUPES=$(ls -1 supabase/migrations/*.sql | xargs -n1 basename | cut -d_ -f1 | sort | uniq -d)
+          if [ -n "$DUPES" ]; then
+            echo "Aborting: duplicate migration version prefixes detected:"
+            echo "$DUPES"
+            exit 1
+          fi
+          echo "Migration prefix check passed (no duplicate prefixes)."
+
+      - name: Dry-run Database Migrations
+        if: inputs.dry_run_migrations == true
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REFV2 }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+          supabase db push --dry-run
+
+      - name: Apply Database Migrations
+        if: inputs.run_migrations == true
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REFV2 }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+          supabase db push
 
       - name: Deploy Edge Functions
         if: inputs.deploy_functions == true
@@ -90,14 +119,3 @@ jobs:
           supabase functions deploy \
             --project-ref "$SUPABASE_PROJECT_REF" \
             --no-verify-jwt
-
-      - name: Apply Database Migrations
-        if: inputs.run_migrations == true
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REFV2 }}
-          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
-        run: |
-          supabase db push \
-            --project-ref "$SUPABASE_PROJECT_REF" \
-            --password "$SUPABASE_DB_PASSWORD"

@@ -1,95 +1,90 @@
-# Commentum v2 Deployment Safety Audit for Hikaru
+# Hikaru Deployment Safety & Hardening Audit
 
-Target Supabase Project: **`hikaru-commentum`** (`zlozrvndksllbijznuho`, `https://zlozrvndksllbijznuho.supabase.co`)
-
-> **Status**: Audit completed prior to any migration or Edge Function deployment. Do **not** run migrations or deploy functions until the blockers below are resolved and approved.
-
----
-
-## 1. GitHub Actions Workflow Review
-
-| Workflow | Trigger | Target | Status on Fork |
-|---|---|---|---|
-| `.github/workflows/upstream-sync.yml` | Daily `04:00 UTC` + `workflow_dispatch` | Read-only `commentum/commentum-v2` → PR on `origin` | **Active** (safe, conflict-detecting, no force-push) |
-| `.github/workflows/hikaru-deploy.yml` | Manual `workflow_dispatch` only | Verified `zlozrvndksllbijznuho` only | **Active** (manual only; both deploy & migrate default `false`) |
-| `.github/workflows/Deployv2.yml` | Upstream `push` on `supabase/**` (auto-deploys functions) + `workflow_dispatch` (migrations) | Supabase Cloud via secrets | **Disabled** (replaced by manual-only `hikaru-deploy.yml`) |
-| `.github/workflows/selfhosted.yml` | Upstream `push` on `supabase/**` | VPS via `SERVER_IP` / `SSH_PASSWORD` | **Disabled** |
-| `.github/workflows/sync-mappings.yml` | Weekly Monday `03:00 UTC` cron | VPS via `SERVER_IP` / `SSH_PASSWORD` | **Disabled** |
-| `.github/workflows/Migrate.yml` | `workflow_dispatch` | Cloud → VPS dump/restore | **Disabled** |
-| `.github/workflows/Secrets.yml` | `workflow_dispatch` | Cloud secrets → VPS `.env` (prints secrets to logs!) | **Disabled** |
-
-- **Does upstream `Deployv2.yml` auto-deploy functions on push?** Yes — pushing to `supabase/functions/**` or `supabase/migrations/**` on `main` auto-deploys all Edge Functions with `--no-verify-jwt`.
-- **Do migrations require manual dispatch in `Deployv2.yml`?** Yes — `supabase db push` only runs when `inputs.run_migrations == 'true'`.
-- **Hardcoded Supabase project refs**: None found in source code (only placeholder URLs in `README.md` and `docs/`).
+- **Target Supabase Project**: `hikaru-commentum` (`zlozrvndksllbijznuho`)
+- **Project URL**: `https://zlozrvndksllbijznuho.supabase.co`
+- **Audit Scope**: `supabase/migrations/`, `supabase/functions/`, and `.github/workflows/`
+- **Hardening Branch**: `hikaru/deployment-hardening`
 
 ---
 
-## 2. SQL Migrations Inspection (53 files in `supabase/migrations/`)
+## 1. Duplicate Migration Prefixes (Resolved)
 
-### Critical Blocker: Duplicate Migration Version Prefixes
-Supabase CLI (`supabase db push`) tracks migrations by numeric prefix. Upstream currently contains **4 duplicate prefixes** that can collide or fail on `supabase db push`:
-- `025_dantotsu_mod_tokens.sql` and `025_expand_notification_preferences.sql`
-- `031_drop_comments_media_type_check.sql` and `031_user_points_leaderboard_rank.sql`
-- `033_decorations_enabled_flag.sql` and `033_sync_user_role_to_comments.sql`
-- `035_customizations_catalog.sql` and `035_seed_customizations.sql`
+Supabase CLI parses migration prefixes with `^([0-9]+)_(.*)\.sql$` and rejects/skips duplicate version keys. Four duplicate pairs were renamed using `git mv` while preserving exact execution order:
 
-### Destructive / Data-Mutating Operations Identified
-- `007_commentum_user_integration.sql`: `DROP TABLE unique_users;`
-- `008_channel_ids_for_bot_api.sql`: drops `webhook_url` and `moderation_webhook_url` columns from `server_configs` / `discord_notifications`.
+| Original Upstream Filename | Renamed Filename | Order Preserved |
+|---|---|---|
+| `025_expand_notification_preferences.sql` | `0250_expand_notification_preferences.sql` | `023` → `0250` → `0251` → `026` |
+| `025_dantotsu_mod_tokens.sql` | `0251_dantotsu_mod_tokens.sql` | `0250` → `0251` → `026` |
+| `031_drop_comments_media_type_check.sql` | `0310_drop_comments_media_type_check.sql` | `030` → `0310` → `0311` → `032` |
+| `031_user_points_leaderboard_rank.sql` | `0311_user_points_leaderboard_rank.sql` | `0310` → `0311` → `032` |
+| `033_sync_user_role_to_comments.sql` | `0330_sync_user_role_to_comments.sql` | `032` → `0330` → `0331` → `034` |
+| `033_decorations_enabled_flag.sql` | `0331_decorations_enabled_flag.sql` | `0330` → `0331` → `034` |
+| `035_customizations_catalog.sql` | `0350_customizations_catalog.sql` | `034` → `0350` → `0351` → `036` |
+| `035_seed_customizations.sql` | `0351_seed_customizations.sql` | `0350` → `0351` → `036` |
+
+> **Target DB check required before `db push`**: Because `SUPABASE_ACCESS_TOKEN` and `SUPABASE_DB_PASSWORD` are not yet configured in GitHub Secrets, the live `supabase_migrations.schema_migrations` table on `zlozrvndksllbijznuho` could not be queried. If `025`, `031`, `033`, or `035` were ever partially applied manually, reconcile them with `supabase migration list --linked` and `supabase migration repair` first.
+
+---
+
+## 2. Destructive / High-Impact Upstream SQL Operations (Preserved & Documented)
+
+Upstream migrations retain their original behavior cleanly in sequence:
+- `013_3_channel_system.sql`: drops `webhook_url` and `moderation_webhook_url` columns from `server_configs` / `discord_notifications`.
 - `021_normalize_user_status.sql`: drops view `commentum_user_summary`, legacy sync functions (`CASCADE`), and `comments` columns (`user_banned`, `user_muted_until`, `user_shadow_banned`, `user_warnings`).
-- `035_seed_customizations.sql`, `036_cleanup_experimental_frames.sql`, `037_cleanup_featured_block_banners.sql`: `DELETE FROM public.customizations_catalog ...`
+- `022_pg_cron_auto_expire.sql`: executes `CREATE EXTENSION IF NOT EXISTS pg_cron;` and schedules `cleanup-expired-moderation` every 5 minutes — confirm `pg_cron` is enabled in `hikaru-commentum`.
+- `0351_seed_customizations.sql`, `036_cleanup_experimental_frames.sql`, `037_cleanup_featured_block_banners.sql`: `DELETE FROM public.customizations_catalog ...`.
 - `041_cascade_announcement_notifications.sql`: deletes orphaned `announcement_published` rows from `notifications` and adds an `AFTER DELETE` cascade trigger.
 - `051_rate_limits_table.sql`: opportunistic `DELETE FROM public.rate_limits` for windows older than 2 days.
 
-### Upstream-Specific Seeds & Extensions
-- `022_pg_cron_auto_expire.sql`: executes `CREATE EXTENSION IF NOT EXISTS pg_cron;` and schedules `cleanup-expired-moderation` every 5 minutes — confirm `pg_cron` is enabled in `hikaru-commentum`.
-- `028_two_owner_types_and_unmask.sql`: seeds `config.app_owner_users` with `["5965508"]` and elevates user `5965508` to `app_owner`.
-- `011_announcements.sql`: constrains `announcements.app_id` to `('anymex', 'shonenx', 'animestream')` — does **not** include `'hikaru'`.
+---
+
+## 3. Row Level Security & Database Hardening (`053_hikaru_rls_and_security_hardening.sql`)
+
+Migration `053` applies additive database security without altering upstream migration files:
+- **Credentials & Sessions Locked Down**: Enables RLS, adds `service_role`-only policies, and revokes `PUBLIC`, `anon`, `authenticated` access on `dashboard_users`, `dashboard_sessions`, and `dantotsu_mod_tokens`.
+- **Internal Sync, Config & Analytics Isolation**: Restricts `dantotsu_id_mappings`, `dantotsu_media_cache`, `dantotsu_sync_meta`, `announcement_reads`, `announcement_views`, `server_configs`, `discord_users`, `discord_notifications`, `user_point_spends`, `user_ad_rewards`, `user_point_adjustments`, `fcm_tokens`, `notification_preferences`, and `notifications` to `service_role` only.
+- **`config` Secret Protection**: Replaces permissive `Anyone can read config` with an explicit allowlist of non-sensitive feature/rate-limit/point config keys, hiding `discord_bot_token`, `fcm_server_key`, `owner_users`, `app_owner_users`, `super_admin_users`, `admin_users`, `moderator_users`, and `banned_keywords`; revokes all direct client writes on `config`.
+- **`announcements` Read Control**: Enables RLS and restricts `anon`/`authenticated` `SELECT` strictly to `status = 'published' AND (expires_at IS NULL OR expires_at > NOW())`.
+- **Direct PostgREST Writes Removed**: Drops permissive `INSERT`/`UPDATE`/`DELETE` policies on `comments` and `commentum_users` so mutations must go through authenticated Edge Functions; revokes public `EXECUTE` on mutating points RPCs (`claim_ad_points`, `spend_user_points`, `refresh_user_points`, `refresh_all_user_points`).
+- **Hikaru Support & Owner Reset**: Updates `announcements.valid_app_id` constraint to `('hikaru', 'anymex', 'shonenx', 'animestream')` and clears upstream owner seed `5965508` from `config.app_owner_users`, `commentum_users`, and `comments`.
 
 ---
 
-## 3. Row Level Security (RLS) & Authentication Findings
+## 4. Edge Function Authentication & Hikaru Customizations
 
-### Tables Created Without RLS Enabled
-The following tables have **no** `ENABLE ROW LEVEL SECURITY` in upstream migrations:
-- **High risk**: `dashboard_users` (staff password hashes/salts), `dashboard_sessions` (active session tokens)
-- **Medium risk**: `user_points`, `user_point_spends`, `user_ad_rewards`, `announcements`, `announcement_reads`, `announcement_views`, `dantotsu_id_mappings`, `dantotsu_media_cache`, `dantotsu_sync_meta`
+### OAuth & Admin Authentication Hardening
+- `shared/auth.ts`: includes `app_owner` in `verifyAdminAccess`; adds `extractAuthToken`, `constantTimeEqual`, and `isAuthorizedSecretRequest`.
+- `comments/index.ts`: requires `verifyClientToken` on `create`, `edit`, `delete`, and `mod_delete` (binds `user_id` to verified OAuth ID and rejects mismatches with `403`; keeps `translate` accessible).
+- `votes/index.ts`: requires `verifyClientToken` and binds voter `user_id` to verified OAuth ID (with rate limiting executed after token verification).
+- `reports/index.ts`: requires `verifyClientToken` on `create` and binds `reporter_info` to verified OAuth ID.
+- `points/index.ts`: keeps read endpoints public (`get_user_points`, `get_leaderboard`, `get_points_config`, `get_batch_user_points`); requires `verifyClientToken` for `claim_ad_points` and self-`refresh_user`, and staff/admin secret auth for cross-user `refresh_user` and `refresh_all`.
+- `notifications/index.ts`: requires `verifyClientToken` on all notification token, preference, and history actions.
+- `announcements/index.ts`: enforces `verifyClientToken` on `POST /announcements/:id/read`, admin verification for non-published announcement queries, `setup_key` (`DASHBOARD_SETUP_SECRET`, `ADMIN_SECRET`, or `SUPABASE_SERVICE_ROLE_KEY`) on `POST /announcements/auth/setup`, and constant-time key comparison.
+- `dantotsu-sync/index.ts`: keeps `status` public and protects `resolve-media` with `DANTOTSU_SYNC_SECRET`, `ADMIN_SECRET`, or `SUPABASE_SERVICE_ROLE_KEY`.
+- `moderation/index.ts` & `users/index.ts`: support `Authorization: Bearer <token>` headers and update CORS headers.
 
-### Permissive RLS Policies on Enabled Tables
-- `comments`: `FOR INSERT WITH CHECK (true)` (open insert if anon key is used directly via PostgREST).
-- `commentum_users`: `FOR SELECT USING (true)` and `FOR INSERT WITH CHECK (true)`.
-- `config`: `FOR SELECT USING (true)` (anyone with anon key can read config rows including role lists and `fcm_server_key` / `discord_bot_token` keys if populated in `config`).
-- `server_configs`: `FOR SELECT USING (is_active = true)`.
-
-### Edge Function Authentication
-- All functions deploy with `--no-verify-jwt`.
-- `moderation`, `reports`, `users`, and `comments` (`mod_delete`) verify OAuth tokens via `verifyClientToken` + `verifyAdminAccess`.
-- `comments` (`create`, `edit`, `delete`) and `votes` accept client-supplied `user_info.user_id` without verifying an OAuth token — a caller can spoof another user's ID unless OAuth token verification is enforced.
-- `backup-table` accepts `BACKUP_TOKEN` or `SUPABASE_SERVICE_ROLE_KEY`.
-- `announcements` admin routes accept `ANNOUNCEMENT_API_KEY`, `ADMIN_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`, or staff session tokens.
+### Hikaru Branding & Config Isolation (`shared/hikaruConfig.ts`)
+- `shared/hikaruConfig.ts`: defines `HIKARU_APP_ID = 'hikaru'`, `HIKARU_DEEP_LINK_SCHEME`, `getHikaruHealthBaseUrl()`, `HIKARU_WEB_REDIRECT_BASE`, `HIKARU_BOT_ID`, `HIKARU_BOT_NAME`, `HIKARU_BACKUP_FILENAME`, `HIKARU_USER_AGENT`.
+- Replaced `http://anymex.duckdns.org:8000/functions/v1` in `health/index.ts` with `SUPABASE_URL` / `HEALTH_CHECK_BASE_URL`.
+- Replaced `https://anymex.duckdns.org:8081/open` in `shared/discordNotifications.ts` with optional `DISCORD_DEEP_LINK_REDIRECT_URL` (omits Discord "View" button if unconfigured) and updated `anymex_only` status to `hikaru_only`.
+- Replaced `anymex://` deep links in `shared/fcmNotifications.ts` with `hikaru://` (overrideable via `APP_DEEP_LINK_SCHEME`).
+- Replaced upstream `Sheby` / `5724017` dashboard setup defaults in `announcements/index.ts` and `announcements/dashboard.ts`.
+- Removed hardcoded upstream fallback `SIMKL_CLIENT_ID` in `shared/mediaMapping.ts`.
+- Updated `notifications/index.ts`, `comments/index.ts`, `shared/dantotsuClient.ts`, `backup-table/index.ts`, and `dantotsu-sync/index.ts` for Hikaru.
 
 ---
 
-## 4. Edge Functions & Environment Variables (13 functions + `shared/`)
+## 5. Edge Function Environment Variables & Secrets Checklist
 
-Functions: `announcements`, `backup-table`, `comments`, `customizations`, `dantotsu-sync`, `discord`, `health`, `media`, `moderation`, `notifications`, `ping`, `points`, `reports`, `users`, `votes`.
-
-| Env Var | Scope / Usage |
-|---|---|
-| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Auto-provided by Supabase to all Edge Functions |
-| `ANNOUNCEMENT_API_KEY`, `ADMIN_SECRET` | `announcements` admin API |
-| `BACKUP_TOKEN` | `backup-table` CSV export auth |
-| `SIMKL_CLIENT_ID` | `shared/clientAuth.ts`, `shared/mediaMapping.ts` (note: `mediaMapping.ts` contains a hardcoded upstream fallback key) |
-| `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID`, `DISCORD_PUBLIC_KEY`, `DISCORD_COMMAND_SYNC_ON_BOOT` | `discord` bot & `shared/discordNotifications.ts` |
-| `FCM_CLIENT_EMAIL`, `FCM_PRIVATE_KEY`, `FCM_PROJECT_ID` | `shared/fcmNotifications.ts` push notifications |
-| `DANTOTSU_AL_TOKEN`, `DANTOTSU_MOD_AL_TOKEN` | `shared/dantotsuClient.ts` optional cross-sync |
-
-### Hardcoded Upstream App References to Customize for Hikaru
-- `supabase/functions/health/index.ts`: `http://anymex.duckdns.org:8000/functions/v1`
-- `supabase/functions/shared/discordNotifications.ts`: `https://anymex.duckdns.org:8081/open` and `anymex://` deep links
-- `supabase/functions/shared/fcmNotifications.ts`: `anymex://` deep links
-- `supabase/functions/announcements/index.ts`: `validAppIds = ['anymex', 'shonenx', 'animestream']`
-- `supabase/functions/notifications/index.ts`: filters `client_type.eq.anymex`
-- `supabase/functions/backup-table/index.ts`: download filename `anymex_global_db.csv`
-
-See `hikaru/sql/hikaru_post_migration_hardening.sql` for a review-only SQL hardening template (not yet executed).
+| Variable | Required? | Where Used |
+|---|---|---|
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Auto-injected | All Edge Functions |
+| `ADMIN_SECRET` / `ANNOUNCEMENT_API_KEY` / `DASHBOARD_SETUP_SECRET` | Recommended | `announcements`, `points` (`refresh_all`) |
+| `DANTOTSU_SYNC_SECRET` | Optional | `dantotsu-sync` (`resolve-media`) |
+| `BACKUP_TOKEN` | Optional | `backup-table` CSV export |
+| `SIMKL_CLIENT_ID` | Required for SIMKL auth/mapping | `shared/clientAuth.ts`, `shared/mediaMapping.ts` |
+| `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID`, `DISCORD_PUBLIC_KEY`, `DISCORD_COMMAND_SYNC_ON_BOOT` | If Discord bot used | `discord`, `shared/discordNotifications.ts` |
+| `DISCORD_DEEP_LINK_REDIRECT_URL` | Optional (`https://...`) | Discord "View" button in `shared/discordNotifications.ts` |
+| `FCM_CLIENT_EMAIL`, `FCM_PRIVATE_KEY`, `FCM_PROJECT_ID` | If Android push used | `shared/fcmNotifications.ts` |
+| `APP_DEEP_LINK_SCHEME` | Optional (default `hikaru`) | `shared/fcmNotifications.ts` |
+| `DANTOTSU_AL_TOKEN`, `DANTOTSU_MOD_AL_TOKEN` | Optional | `shared/dantotsuClient.ts` |

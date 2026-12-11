@@ -1,13 +1,13 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
-import { verifyAdminAccess, getUserRole, canModerate, getDisplayRole } from '../shared/auth.ts'
+import { verifyAdminAccess, getUserRole, canModerate, getDisplayRole, extractAuthToken } from '../shared/auth.ts'
 import { verifyClientToken } from '../shared/clientAuth.ts'
 import { getConfig } from '../shared/configCache.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
 serve(async (req) => {
@@ -21,13 +21,15 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     )
 
-    const { 
-      action, client_type, access_token, target_user_id, target_client_type, 
-      reason, notes, duration, role, new_role, banned, muted, shadow_banned, shadow_ban, 
+    const reqBody = await req.json()
+    const {
+      action, client_type, target_user_id, target_client_type,
+      reason, notes, duration, role, new_role, banned, muted, shadow_banned, shadow_ban,
       page, limit, username, delete_comment_id, delete_all_comments,
       avatar_decoration, banner_url, banner_theme, nameplate_theme, profile_effect_url,
       target_access_token, service_to_unlink, user_ids, customization_id
-    } = await req.json()
+    } = reqBody
+    const access_token = extractAuthToken(req, reqBody)
 
     // All user management actions require token authentication
     if (!client_type || !access_token) {

@@ -1,6 +1,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
-import { getUserRole } from '../shared/auth.ts'
+import { getUserRole, verifyAdminAccess, extractAuthToken, isAuthorizedSecretRequest } from '../shared/auth.ts'
+import { verifyClientToken } from '../shared/clientAuth.ts'
 import { resolveUserBadges } from '../shared/badges.ts'
 import { getConfig, getConfigs } from '../shared/configCache.ts'
 import { checkRateLimits, rateLimitedResponse } from '../shared/rateLimit.ts'
@@ -8,7 +9,7 @@ import { getActiveRestriction, restrictionResponse } from '../shared/restriction
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-admin-key',
 }
 
 serve(async (req) => {
@@ -39,26 +40,6 @@ serve(async (req) => {
     const body = await req.json()
     const { action, user_info, client_type, target_user_id, target_client_type, requester_user_id, requester_client_type, user_ids, page, limit } = body
 
-    // Rate limits for the expensive / abusable actions
-    if (action === 'claim_ad_points' || action === 'refresh_user' || action === 'refresh_all') {
-      const cfg = await getConfigs(supabase, ['rate_limit_points_claims_per_minute', 'rate_limit_points_claims_per_hour'])
-      const claimUser = body.user_id || body.user_info?.user_id
-      const rules = action === 'claim_ad_points' && claimUser
-        ? [
-            { key: `claim:min:${body.client_type}:${claimUser}`, limit: Number(cfg.rate_limit_points_claims_per_minute ?? 5), windowSec: 60 },
-            { key: `claim:hr:${body.client_type}:${claimUser}`, limit: Number(cfg.rate_limit_points_claims_per_hour ?? 30), windowSec: 3600 },
-          ]
-        : action === 'refresh_user'
-          ? [{ key: `refresh:user:${target_client_type || client_type}:${target_user_id}`, limit: 6, windowSec: 60 }]
-          : action === 'refresh_all'
-            ? [{ key: 'refresh:all', limit: 1, windowSec: 300 }] // global: heavy full recompute, once per 5 min
-            : []
-      const rl = await checkRateLimits(supabase, rules)
-      if (!rl.allowed) {
-        return rateLimitedResponse(`Too many requests. Try again in ${rl.retryAfter}s.`, rl.retryAfter, corsHeaders)
-      }
-    }
-
     switch (action) {
       case 'get_user_points':
         return await handleGetUserPoints(supabase, { user_info, client_type, target_user_id, target_client_type, requester_user_id, requester_client_type })
@@ -72,21 +53,108 @@ serve(async (req) => {
       case 'get_batch_user_points':
         return await handleGetBatchUserPoints(supabase, { client_type, user_ids })
 
-      case 'refresh_user':
-        return await handleRefreshUser(supabase, { target_user_id, target_client_type, client_type })
-
-      case 'refresh_all':
-        return await handleRefreshAll(supabase, { client_type: target_client_type })
-
-      case 'claim_ad_points': {
-        const claimer = body.user_id || body.user_info?.user_id
-        if (claimer) {
-          const restriction = await getActiveRestriction(supabase, claimer, body.client_type)
-          if (restriction) return restrictionResponse(restriction, corsHeaders)
+      case 'refresh_user': {
+        const isInternal = isAuthorizedSecretRequest(req, [Deno.env.get('ADMIN_SECRET'), Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')], ['x-admin-key'])
+        if (!isInternal) {
+          const authToken = extractAuthToken(req, body)
+          const authClientType = client_type || target_client_type
+          if (!authToken || !authClientType) {
+            return new Response(
+              JSON.stringify({ error: 'Authentication required for refresh_user' }),
+              { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            )
+          }
+          const verifiedUser = await verifyClientToken(authClientType, authToken)
+          if (!verifiedUser) {
+            return new Response(
+              JSON.stringify({ error: 'Invalid or expired access token' }),
+              { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            )
+          }
+          const requestedTarget = target_user_id || user_info?.user_id
+          if (requestedTarget && String(requestedTarget) !== verifiedUser.provider_user_id) {
+            const adminCheck = await verifyAdminAccess(supabase, verifiedUser.provider_user_id)
+            if (!adminCheck.valid) {
+              return new Response(
+                JSON.stringify({ error: 'Forbidden: cannot refresh another user without staff role' }),
+                { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+              )
+            }
+          }
+          const rlKeyUser = requestedTarget || verifiedUser.provider_user_id
+          const rl = await checkRateLimits(supabase, [{ key: `refresh:user:${target_client_type || authClientType}:${rlKeyUser}`, limit: 6, windowSec: 60 }])
+          if (!rl.allowed) return rateLimitedResponse(`Too many requests. Try again in ${rl.retryAfter}s.`, rl.retryAfter, corsHeaders)
+          return await handleRefreshUser(supabase, {
+            target_user_id: rlKeyUser,
+            target_client_type: target_client_type || authClientType,
+            client_type: authClientType
+          })
         }
+        return await handleRefreshUser(supabase, { target_user_id, target_client_type, client_type })
+      }
+      case 'refresh_all': {
+        const isInternal = isAuthorizedSecretRequest(req, [Deno.env.get('ADMIN_SECRET'), Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')], ['x-admin-key'])
+        if (!isInternal) {
+          const authToken = extractAuthToken(req, body)
+          if (!authToken || !client_type) {
+            return new Response(
+              JSON.stringify({ error: 'Admin authentication required for refresh_all' }),
+              { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            )
+          }
+          const verifiedUser = await verifyClientToken(client_type, authToken)
+          if (!verifiedUser) {
+            return new Response(
+              JSON.stringify({ error: 'Invalid or expired access token' }),
+              { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            )
+          }
+          const adminCheck = await verifyAdminAccess(supabase, verifiedUser.provider_user_id)
+          if (!adminCheck.valid) {
+            return new Response(
+              JSON.stringify({ error: adminCheck.reason || 'Insufficient permissions' }),
+              { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            )
+          }
+        }
+        const rlAll = await checkRateLimits(supabase, [{ key: 'refresh:all', limit: 1, windowSec: 300 }])
+        if (!rlAll.allowed) return rateLimitedResponse(`Too many requests. Try again in ${rlAll.retryAfter}s.`, rlAll.retryAfter, corsHeaders)
+        return await handleRefreshAll(supabase, { client_type: target_client_type })
+      }
+      case 'claim_ad_points': {
+        const authToken = extractAuthToken(req, body)
+        const claimClientType = body.client_type || body.user_info?.client_type
+        if (!authToken || !claimClientType) {
+          return new Response(
+            JSON.stringify({ success: false, error: 'Authentication required: provide client_type and access_token' }),
+            { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          )
+        }
+        const verifiedClaimer = await verifyClientToken(claimClientType, authToken)
+        if (!verifiedClaimer) {
+          return new Response(
+            JSON.stringify({ success: false, error: 'Invalid or expired access token' }),
+            { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          )
+        }
+        const suppliedClaimer = body.user_id || body.user_info?.user_id
+        if (suppliedClaimer && String(suppliedClaimer) !== verifiedClaimer.provider_user_id) {
+          return new Response(
+            JSON.stringify({ success: false, error: 'user_id does not match authenticated OAuth user' }),
+            { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          )
+        }
+        const cfg = await getConfigs(supabase, ['rate_limit_points_claims_per_minute', 'rate_limit_points_claims_per_hour'])
+        const rlClaim = await checkRateLimits(supabase, [
+          { key: `claim:min:${claimClientType}:${verifiedClaimer.provider_user_id}`, limit: Number(cfg.rate_limit_points_claims_per_minute ?? 5), windowSec: 60 },
+          { key: `claim:hr:${claimClientType}:${verifiedClaimer.provider_user_id}`, limit: Number(cfg.rate_limit_points_claims_per_hour ?? 30), windowSec: 3600 },
+        ])
+        if (!rlClaim.allowed) return rateLimitedResponse(`Too many requests. Try again in ${rlClaim.retryAfter}s.`, rlClaim.retryAfter, corsHeaders)
+        const restriction = await getActiveRestriction(supabase, verifiedClaimer.provider_user_id, claimClientType)
+        if (restriction) return restrictionResponse(restriction, corsHeaders)
         return await handleClaimAdPoints(supabase, {
-          client_type: body.client_type,
-          user_id: body.user_id || body.user_info?.user_id,
+          client_type: claimClientType,
+          user_id: verifiedClaimer.provider_user_id,
           ad_id: body.ad_id || body.refer_id,
           points: body.points ?? body.amount ?? body.points_reward ?? body.reward_points,
           mode: body.mode ?? body.type

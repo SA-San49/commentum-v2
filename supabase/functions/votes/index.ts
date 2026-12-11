@@ -5,6 +5,8 @@ import { queueFcmNotification } from '../shared/fcmNotifications.ts'
 import { getConfigs } from '../shared/configCache.ts'
 import { checkRateLimits, rateLimitedResponse } from '../shared/rateLimit.ts'
 import { getActiveRestriction, restrictionResponse } from '../shared/restrictions.ts'
+import { verifyClientToken } from '../shared/clientAuth.ts'
+import { extractAuthToken } from '../shared/auth.ts'
 import {
   danAuthenticate,
   getDanModAuth,
@@ -13,7 +15,7 @@ import {
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
 serve(async (req) => {
@@ -27,30 +29,75 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     )
 
-    const { comment_id, user_info, vote_type, token, anilist_token } = await req.json()
-
-    // Validate required fields
-    if (!comment_id || !user_info || !vote_type) {
+    const reqBody = await req.json()
+    const { comment_id, user_info, vote_type, client_type, token, access_token, anilist_token } = reqBody
+    if (!comment_id || !vote_type) {
       return new Response(
-        JSON.stringify({ error: 'comment_id, user_info, and vote_type are required' }),
+        JSON.stringify({ error: 'comment_id and vote_type are required' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
-
-    // Extract user_id from user_info
-    const user_id = user_info?.user_id
-    if (!user_id) {
+    if (!Number.isInteger(comment_id) || comment_id <= 0) {
       return new Response(
-        JSON.stringify({ error: 'user_info.user_id is required' }),
+        JSON.stringify({ error: 'comment_id must be a positive integer' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
-
-    // Banned / shadow banned / muted users cannot vote
-    {
-      const restriction = await getActiveRestriction(supabase, user_id, user_info?.client_type)
-      if (restriction) return restrictionResponse(restriction, corsHeaders)
+    const authToken = extractAuthToken(req, reqBody)
+    if (!authToken) {
+      return new Response(
+        JSON.stringify({ error: 'Authentication required: provide access_token (or Authorization Bearer token)' }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
     }
+
+    // Validate vote_type
+    if (!['upvote', 'downvote', 'remove'].includes(vote_type)) {
+      return new Response(
+        JSON.stringify({ error: 'vote_type must be upvote, downvote, or remove' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    // Check if voting is enabled
+    const { data: votingConfig } = await supabase
+      .from('config')
+      .select('value')
+      .eq('key', 'voting_enabled')
+      .single()
+    if (votingConfig && JSON.parse(votingConfig.value) === false) {
+      return new Response(
+        JSON.stringify({ error: 'Voting system is disabled' }),
+        { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    // Get comment first so client_type can fall back to comment.client_type
+    const { data: comment, error: commentError } = await supabase
+      .from('comments')
+      .select('*')
+      .eq('id', comment_id)
+      .single()
+    if (commentError || !comment) {
+      return new Response(
+        JSON.stringify({ error: 'Comment not found' }),
+        { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    const resolvedClientType = client_type || user_info?.client_type || comment.client_type
+    const verifiedUser = await verifyClientToken(resolvedClientType, authToken)
+    if (!verifiedUser) {
+      return new Response(
+        JSON.stringify({ error: 'Invalid or expired access token' }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    if (user_info?.user_id && String(user_info.user_id) !== verifiedUser.provider_user_id) {
+      return new Response(
+        JSON.stringify({ error: 'user_info.user_id does not match authenticated OAuth user' }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    const user_id = verifiedUser.provider_user_id
+
 
     // Rate limit votes per user (per minute + per hour)
     {
@@ -63,49 +110,10 @@ serve(async (req) => {
         return rateLimitedResponse(`Too many votes. Try again in ${rl.retryAfter}s.`, rl.retryAfter, corsHeaders)
       }
     }
-
-    // Validate comment_id (must be integer)
-    if (!Number.isInteger(comment_id) || comment_id <= 0) {
-      return new Response(
-        JSON.stringify({ error: 'comment_id must be a positive integer' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      )
-    }
-
-    // Validate vote_type
-    if (!['upvote', 'downvote', 'remove'].includes(vote_type)) {
-      return new Response(
-        JSON.stringify({ error: 'vote_type must be upvote, downvote, or remove' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      )
-    }
-
-    // Check if voting is enabled
-    const { data: votingConfig } = await supabase
-      .from('config')
-      .select('value')
-      .eq('key', 'voting_enabled')
-      .single()
-
-    if (votingConfig && JSON.parse(votingConfig.value) === false) {
-      return new Response(
-        JSON.stringify({ error: 'Voting system is disabled' }),
-        { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      )
-    }
-
-    // Get comment
-    const { data: comment, error: commentError } = await supabase
-      .from('comments')
-      .select('*')
-      .eq('id', comment_id)
-      .single()
-
-    if (commentError || !comment) {
-      return new Response(
-        JSON.stringify({ error: 'Comment not found' }),
-        { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      )
+    // Banned / shadow banned / muted users cannot vote
+    {
+      const restriction = await getActiveRestriction(supabase, user_id, resolvedClientType)
+      if (restriction) return restrictionResponse(restriction, corsHeaders)
     }
 
     if (comment.deleted) {
@@ -221,9 +229,8 @@ serve(async (req) => {
 
     // Send Discord notification if vote action occurred
     if (voteAction && currentVote !== voteTypeForNotification) {
-      // Use user_info from request (same as comments)
-      const voterUsername = user_info?.username || user_id
-      const voterAvatar = user_info?.avatar || null
+      const voterUsername = verifiedUser.username || user_id
+      const voterAvatar = verifiedUser.avatar_url || user_info?.avatar || null
 
       const notificationData = {
         type: voteAction,

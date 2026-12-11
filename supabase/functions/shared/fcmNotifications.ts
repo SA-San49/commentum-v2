@@ -1,3 +1,4 @@
+import { HIKARU_DEEP_LINK_SCHEME } from './hikaruConfig.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
 import { getPlainTextPreview } from './mentionUtils.ts'
 
@@ -717,11 +718,10 @@ function buildClickAction(payload: FcmNotificationPayload): string {
   const mediaId = payload.comment?.media_id || payload.media?.id || ''
 
   if (mediaId) {
-    // Deep link: anymex://{clientType}/{mediaType}/{mediaId}#comment-{commentId}
     const commentSuffix = payload.comment?.id ? `#comment-${payload.comment.id}` : ''
-    return `anymex://${clientType}/${mediaType}/${mediaId}${commentSuffix}`
+    return `${HIKARU_DEEP_LINK_SCHEME}://${clientType}/${mediaType}/${mediaId}${commentSuffix}`
   }
-  return 'anymex://notifications'
+  return `${HIKARU_DEEP_LINK_SCHEME}://notifications`
 }
 
 // Android notification channel ID based on type
@@ -843,7 +843,7 @@ export async function broadcastAnnouncementFcm(
     announcementId,
   }
   const { title, body } = getNotificationContent(payload)
-  const clickAction = 'anymex://notifications'
+  const clickAction = `${HIKARU_DEEP_LINK_SCHEME}://notifications`
 
   const baseRow = (userId: string, fcmSent: boolean, fcmDelivered: boolean, fcmError: string | null, isRead = false) => ({
     client_type: announcement.app_id,

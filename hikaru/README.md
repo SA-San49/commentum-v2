@@ -21,7 +21,6 @@ commentum/commentum-v2 (upstream, read-only)  --->  this repository (origin)
 
 ### Local Git Remote Configuration
 If you clone this repository locally, run:
-
 ```bash
 git remote add upstream https://github.com/commentum/commentum-v2.git
 git remote set-url --push upstream DISABLED
@@ -39,10 +38,16 @@ Configure the following **GitHub Actions Secrets** in **Settings → Secrets and
 - `SUPABASE_PROJECT_REFV2` (must be `zlozrvndksllbijznuho`)
 - `SUPABASE_DB_PASSWORD`
 
-Upstream self-hosted and auto-deploy workflows (`Deployv2.yml`, `selfhosted.yml`, `sync-mappings.yml`, `Migrate.yml`, `Secrets.yml`) are disabled in GitHub Actions so they cannot accidentally run or target another environment. Use `.github/workflows/hikaru-deploy.yml` (manual `workflow_dispatch` only, guarded by `zlozrvndksllbijznuho` target confirmation) only after reviewing `hikaru/DEPLOYMENT_AUDIT.md`.
+Upstream self-hosted and auto-deploy workflows (`Deployv2.yml`, `selfhosted.yml`, `sync-mappings.yml`, `Migrate.yml`, `Secrets.yml`) are disabled in GitHub Actions so they cannot accidentally run or target another environment. Use `.github/workflows/hikaru-deploy.yml` (manual `workflow_dispatch` only, guarded by `zlozrvndksllbijznuho` target confirmation, with separate `dry_run_migrations`, `run_migrations`, and `deploy_functions` flags) only after reviewing `hikaru/DEPLOYMENT_AUDIT.md`.
 
 > **Note**: Separate Supabase projects do **not** share databases or storage automatically.
 
-## 3. Keeping Hikaru Customizations Isolated
+## 3. Keeping Hikaru Customizations Isolated & Hardened
 
-Place Hikaru-specific documentation, configuration metadata, and post-migration SQL overlays inside `hikaru/` (protected in `.gitattributes`) rather than editing upstream files directly unless necessary. See `hikaru/DEPLOYMENT_AUDIT.md` for all upstream references (`anymex`, hardcoded owner ID `5965508`, duplicate migration numbers, and RLS hardening) to review before deploying.
+Hikaru-specific config and documentation are isolated and protected in `.gitattributes` (`merge=ours`):
+- `hikaru/**` — Hikaru config, deployment audit, and documentation
+- `supabase/functions/shared/hikaruConfig.ts` — centralized Hikaru app ID (`hikaru`), deep-link scheme (`hikaru://`), health check base URL, announcement bot branding, and Discord redirect helper
+- `supabase/migrations/053_hikaru_rls_and_security_hardening.sql` — additive RLS, secret isolation, RPC revocation, and Hikaru `app_id` / owner cleanup
+- `.github/workflows/upstream-sync.yml` & `.github/workflows/hikaru-deploy.yml`
+
+See `hikaru/DEPLOYMENT_AUDIT.md` for full details on migration prefix resolutions (`0250`..`0351`), OAuth/secret enforcement, potentially breaking API changes for older unauthenticated clients, and manual Supabase dashboard prerequisites.

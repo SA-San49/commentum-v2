@@ -1,7 +1,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
 import { validateUserInfo, validateMediaInfo, UserInfo, MediaInfo } from '../shared/clientAPIs.ts'
-import { verifyAdminAccess, getUserRole, getDisplayRole } from '../shared/auth.ts'
+import { verifyAdminAccess, getUserRole, getDisplayRole, extractAuthToken } from '../shared/auth.ts'
 import { verifyClientToken } from '../shared/clientAuth.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
 import { queueFcmNotification } from '../shared/fcmNotifications.ts'
@@ -19,11 +19,12 @@ import {
 } from '../shared/dantotsuClient.ts'
 import { resolveAnilistMediaId } from '../shared/mediaMapping.ts'
 import { checkRateLimits, rateLimitedResponse } from '../shared/rateLimit.ts'
+import { HIKARU_APP_ID } from '../shared/hikaruConfig.ts'
 import { getActiveRestriction, restrictionResponse } from '../shared/restrictions.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
 const FIELDS_TO_STRIP = ['ip_address', 'user_agent']
@@ -50,32 +51,33 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     )
 
-    const { action, client_type, content, comment_id, parent_id, token, tag, user_info, media_info, access_token, target_language, anilist_token } = await req.json()
+    const reqBody = await req.json()
+    const { action, client_type, content, comment_id, parent_id, token, tag, user_info, media_info, access_token, target_language, anilist_token } = reqBody
+    const userAuthToken = extractAuthToken(req, reqBody)
 
     switch (action) {
       case 'create':
-        if (!client_type || !content || !user_info || !media_info) {
+        if (!client_type || !content || !media_info) {
           return new Response(
-            JSON.stringify({ error: 'client_type, content, user_info, and media_info are required for create action' }),
+            JSON.stringify({ error: 'client_type, content, and media_info are required for create action' }),
             { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           )
         }
         break
-        
+
       case 'edit':
-        if (!comment_id || !user_info || !content) {
+        if (!comment_id || !content) {
           return new Response(
-            JSON.stringify({ error: 'comment_id, user_info, and content are required for edit action' }),
+            JSON.stringify({ error: 'comment_id and content are required for edit action' }),
             { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           )
         }
         break
-        
+
       case 'delete':
-        // Original delete - for own comments only, uses user_info
-        if (!comment_id || !user_info) {
+        if (!comment_id) {
           return new Response(
-            JSON.stringify({ error: 'comment_id and user_info are required for delete action' }),
+            JSON.stringify({ error: 'comment_id is required for delete action' }),
             { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           )
         }
@@ -83,7 +85,7 @@ serve(async (req) => {
 
       case 'mod_delete':
         // Mod delete - for deleting other users' comments, requires token auth
-        if (!comment_id || !client_type || !access_token) {
+        if (!comment_id || !client_type || !userAuthToken) {
           return new Response(
             JSON.stringify({ error: 'comment_id, client_type, and access_token are required for mod_delete action' }),
             { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -180,57 +182,66 @@ serve(async (req) => {
     let userInfo: UserInfo | null = null
     let mediaInfo: MediaInfo | null = null
     let verifiedUserFromToken = null
-    
-    if (action === 'create') {
-      if (!validateUserInfo(user_info)) {
-        return new Response(
-          JSON.stringify({ error: 'Invalid user_info format. Required: user_id, username (1-50 chars), optional: avatar' }),
-          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        )
-      }
-      userInfo = user_info
+    let effectiveClientType = client_type
 
-      if (!validateMediaInfo(media_info)) {
+    if (action === 'create' || action === 'edit' || action === 'delete' || action === 'mod_delete') {
+      if (!userAuthToken) {
         return new Response(
-          JSON.stringify({ error: 'Invalid media_info format. Required: media_id, type (any string), title (1-200 chars), optional: year, poster' }),
+          JSON.stringify({ error: 'Authentication required: provide access_token (or Authorization Bearer token)' }),
+          { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      if (!effectiveClientType && (action === 'edit' || action === 'delete')) {
+        const { data: targetComment } = await supabase
+          .from('comments')
+          .select('client_type')
+          .eq('id', comment_id)
+          .single()
+        effectiveClientType = targetComment?.client_type || user_info?.client_type
+      }
+
+      if (!effectiveClientType) {
+        return new Response(
+          JSON.stringify({ error: 'client_type is required for OAuth verification' }),
           { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
-      mediaInfo = media_info
-    } else if (action === 'edit' || action === 'delete') {
-      if (!validateUserInfo(user_info)) {
-        return new Response(
-          JSON.stringify({ error: 'Invalid user_info format. Required: user_id, username (1-50 chars), optional: avatar' }),
-          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        )
-      }
-      userInfo = user_info
-    } else if (action === 'mod_delete') {
-      // Verify token for mod_delete
-      verifiedUserFromToken = await verifyClientToken(client_type, access_token)
+
+      verifiedUserFromToken = await verifyClientToken(effectiveClientType, userAuthToken)
       if (!verifiedUserFromToken) {
         return new Response(
           JSON.stringify({ error: 'Invalid or expired access token' }),
           { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
+
+      if (user_info?.user_id && String(user_info.user_id) !== verifiedUserFromToken.provider_user_id) {
+        return new Response(
+          JSON.stringify({ error: 'user_info.user_id does not match authenticated OAuth user' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
       userInfo = {
         user_id: verifiedUserFromToken.provider_user_id,
         username: verifiedUserFromToken.username,
-        avatar: verifiedUserFromToken.avatar_url
+        avatar: verifiedUserFromToken.avatar_url || user_info?.avatar
+      }
+
+      if (action === 'create') {
+        if (!validateMediaInfo(media_info)) {
+          return new Response(
+            JSON.stringify({ error: 'Invalid media_info format. Required: media_id, type (any string), title (1-200 chars), optional: year, poster' }),
+            { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          )
+        }
+        mediaInfo = media_info
       }
     }
 
-    const user_id = userInfo?.user_id
+    const user_id = userInfo?.user_id || req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'anonymous'
     const media_id = mediaInfo?.media_id
-
-    if (!user_id) {
-      return new Response(
-        JSON.stringify({ error: 'user_info.user_id is required' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      )
-    }
-
     if (action === 'create' && !media_id) {
       return new Response(
         JSON.stringify({ error: 'media_info.media_id is required for create action' }),
@@ -240,20 +251,17 @@ serve(async (req) => {
 
     let userRole = 'user'
     if (action === 'delete') {
-      // Original delete - check if user owns the comment
       const { data: comment } = await supabase
         .from('comments')
         .select('user_id, user_role, client_type')
         .eq('id', comment_id)
         .single()
-
       if (!comment) {
         return new Response(
           JSON.stringify({ error: 'Comment not found' }),
           { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
-
       if (comment.user_id !== user_id) {
         return new Response(
           JSON.stringify({ error: 'You can only delete your own comments. Use mod_delete for moderation.' }),
@@ -262,7 +270,6 @@ serve(async (req) => {
       }
       userRole = await getUserRole(supabase, user_id)
     } else if (action === 'mod_delete') {
-      // Mod delete - verify admin access
       const adminVerification = await verifyAdminAccess(supabase, user_id)
       if (!adminVerification.valid) {
         return new Response(
@@ -271,18 +278,14 @@ serve(async (req) => {
         )
       }
       userRole = adminVerification.role
-    } else {
+    } else if (action !== 'translate') {
       userRole = await getUserRole(supabase, user_id)
     }
 
-    // Banned / shadow banned / muted users cannot write anything (create, edit,
-    // delete, translate). mod_delete is a staff action and is checked by role.
-    if (action !== 'mod_delete') {
-      const restriction = await getActiveRestriction(supabase, user_id, client_type)
+    if (action !== 'mod_delete' && action !== 'translate') {
+      const restriction = await getActiveRestriction(supabase, user_id, effectiveClientType)
       if (restriction) return restrictionResponse(restriction, corsHeaders)
     }
-
-    const userAuthToken = token || access_token
 
     // Rate limit edit / delete / translate per user (staff exempt for delete/edit)
     if (action === 'edit' || action === 'delete' || action === 'translate') {
@@ -299,12 +302,12 @@ serve(async (req) => {
         return rateLimitedResponse(`Too many ${action} requests. Try again in ${rl.retryAfter}s.`, rl.retryAfter, corsHeaders)
       }
     }
-    const userAnilistToken = anilist_token || (client_type === 'anilist' ? userAuthToken : null)
+    const userAnilistToken = anilist_token || (effectiveClientType === 'anilist' ? userAuthToken : null)
 
     switch (action) {
       case 'create':
         return await handleCreateComment(supabase, {
-          client_type,
+          client_type: effectiveClientType,
           user_id,
           media_id,
           content,
@@ -613,7 +616,7 @@ async function handleCreateComment(supabase: any, params: any) {
         status: 'synced',
         dantotsuCommentId: danId
       } : {
-        status: 'anymex_only'
+        status: `${HIKARU_APP_ID}_only`
       }
     })
   }
@@ -826,7 +829,7 @@ async function handleCreateComment(supabase: any, params: any) {
             dantotsu_comment_id: danCommentId,
             commentum_id: comment.id,
             media_id: targetMediaId,
-            origin: 'anymex',
+            origin: HIKARU_APP_ID,
           }, { onConflict: 'dantotsu_comment_id' })
           console.log(`[DantotsuSync] Comment ${comment.id} mapped to Dantotsu ${danCommentId} (media ${targetMediaId})`)
         } else {

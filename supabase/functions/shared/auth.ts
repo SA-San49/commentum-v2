@@ -6,7 +6,7 @@ import { getConfigs } from './configCache.ts'
 export async function verifyAdminAccess(supabase: any, userId: string) {
   // Get user role from config
   const userRole = await getUserRole(supabase, userId)
-  if (!['moderator', 'admin', 'super_admin', 'owner'].includes(userRole)) {
+  if (!['moderator', 'admin', 'super_admin', 'app_owner', 'owner'].includes(userRole)) {
     return { valid: false, reason: 'Insufficient permissions' }
   }
 
@@ -137,4 +137,46 @@ export function canModerate(moderatorRole: string, targetRole: string) {
 // Unmasked roles: return actual role in API responses
 export function getDisplayRole(role: string): string {
   return role || 'user'
+}
+
+export function extractAuthToken(req: Request, body?: any): string | null {
+  if (typeof body?.access_token === 'string' && body.access_token.trim()) {
+    return body.access_token.trim()
+  }
+  if (typeof body?.token === 'string' && body.token.trim()) {
+    return body.token.trim()
+  }
+  const authHeader = req.headers.get('authorization') || ''
+  const match = authHeader.match(/^Bearer\s+(.+)$/i)
+  if (match && match[1]?.trim()) {
+    return match[1].trim()
+  }
+  return null
+}
+
+export function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  }
+  return diff === 0
+}
+
+export function isAuthorizedSecretRequest(req: Request, secretValues: Array<string | undefined | null>, extraHeaders: string[] = []): boolean {
+  const candidates: string[] = []
+  const authHeader = req.headers.get('authorization') || ''
+  const bearer = authHeader.match(/^Bearer\s+(.+)$/i)
+  if (bearer && bearer[1]?.trim()) candidates.push(bearer[1].trim())
+  for (const h of extraHeaders) {
+    const val = req.headers.get(h)
+    if (val && val.trim()) candidates.push(val.trim())
+  }
+  const validSecrets = secretValues.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+  for (const candidate of candidates) {
+    for (const secret of validSecrets) {
+      if (constantTimeEqual(candidate, secret.trim())) return true
+    }
+  }
+  return false
 }

@@ -1,6 +1,8 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
 import { verifyClientToken } from '../shared/clientAuth.ts'
+import { getUserRole, extractAuthToken, constantTimeEqual } from '../shared/auth.ts'
+import { HIKARU_APP_ID, HIKARU_ALLOWED_APP_IDS, HIKARU_BOT_ID, HIKARU_BOT_NAME, HIKARU_BOT_AVATAR, HIKARU_DEFAULT_STAFF_USERNAME } from '../shared/hikaruConfig.ts'
 import { sendDiscordNotificationBlocking } from '../shared/discordNotifications.ts'
 import { broadcastAnnouncementFcm } from '../shared/fcmNotifications.ts'
 import { renderAnnouncementDashboard } from './dashboard.ts'
@@ -122,11 +124,11 @@ serve(async (req) => {
     const action = pathSegments[1] // 'view', 'read', 'publish', 'archive'
 
     if (method === 'GET' && !announcementId) {
-      return await handleListAnnouncements(supabase, url)
+      return await handleListAnnouncements(supabase, url, req)
     }
     
     if (method === 'GET' && announcementId && !action) {
-      return await handleGetAnnouncement(supabase, announcementId, url)
+      return await handleGetAnnouncement(supabase, announcementId, url, req)
     }
     
     if (method === 'POST' && !announcementId) {
@@ -205,12 +207,25 @@ async function handleAuthSetup(supabase: any, req: Request) {
   }
 
   const body = await req.json().catch(() => ({}))
+  const setupSecrets = [
+    Deno.env.get('DASHBOARD_SETUP_SECRET'),
+    Deno.env.get('ADMIN_SECRET'),
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'),
+  ].filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+
+  const headerToken = req.headers.get('x-setup-key') || req.headers.get('x-admin-key') || extractToken(req)
+  const suppliedSetupKey = (typeof body.setup_key === 'string' && body.setup_key.trim()) ? body.setup_key.trim() : headerToken
+  const hasValidSetupKey = !!suppliedSetupKey && setupSecrets.some((s) => constantTimeEqual(suppliedSetupKey, s.trim()))
+  if (!hasValidSetupKey) {
+    return jsonResponse({ error: 'Valid setup_key (DASHBOARD_SETUP_SECRET, ADMIN_SECRET, or SUPABASE_SERVICE_ROLE_KEY) is required to initialize the Master Owner account' }, 401)
+  }
+
   const {
-    username = 'Sheby',
+    username = HIKARU_DEFAULT_STAFF_USERNAME,
     password,
-    display_name = 'Sheby',
+    display_name = 'Hikaru Owner',
     linked_client_type = 'anilist',
-    linked_user_id = '5724017'
+    linked_user_id = ''
   } = body
 
   if (!password || password.length < 6) {
@@ -225,14 +240,14 @@ async function handleAuthSetup(supabase: any, req: Request) {
     role: 'owner',
     display_name: display_name.trim(),
     linked_client_type,
-    linked_user_id: String(linked_user_id),
+    linked_user_id: linked_user_id && String(linked_user_id).trim() ? String(linked_user_id).trim() : null,
     linked_username: display_name.trim(),
     is_active: true
   })
 
   // Sync to owner role in commentum config
-  if (linked_user_id) {
-    await syncCommentumRole(supabase, 'owner', String(linked_user_id))
+  if (linked_user_id && String(linked_user_id).trim()) {
+    await syncCommentumRole(supabase, 'owner', String(linked_user_id).trim())
   }
 
   const token = await createSession(supabase, masterUser)
@@ -569,55 +584,49 @@ async function verifyAdmin(supabase: any, req: Request) {
   const customAdminSecret = Deno.env.get('ADMIN_SECRET')
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
 
-  const ANIMEX_BOT_AVATAR = 'https://raw.githubusercontent.com/Shebyyy/AnymeX-Desk/main/public/favicon.gif'
-
+  const botAvatar = HIKARU_BOT_AVATAR || undefined
   const isValidAnnouncementKey = (k: string | null | undefined) =>
     !!k && (
-      (dedicatedApiKey && k === dedicatedApiKey) ||
-      (customAdminSecret && k === customAdminSecret)
+      (dedicatedApiKey && constantTimeEqual(k, dedicatedApiKey)) ||
+      (customAdminSecret && constantTimeEqual(k, customAdminSecret))
     )
-
   if (isValidAnnouncementKey(announcementKeyHeader)) {
     return {
       valid: true,
-      userId: 'anymex_bot',
+      userId: HIKARU_BOT_ID,
       role: 'admin',
-      username: 'AnymeX Bot',
-      avatarUrl: ANIMEX_BOT_AVATAR
+      username: HIKARU_BOT_NAME,
+      avatarUrl: botAvatar
     }
   }
-
-  if (serviceRoleKey && announcementKeyHeader === serviceRoleKey) {
+  if (serviceRoleKey && announcementKeyHeader && constantTimeEqual(announcementKeyHeader, serviceRoleKey)) {
     return {
       valid: true,
       userId: 'admin',
       role: 'owner',
       username: 'Administrator',
-      avatarUrl: ANIMEX_BOT_AVATAR
+      avatarUrl: botAvatar
     }
   }
-
   const body = await req.clone().json().catch(() => ({}))
   const { client_type, access_token, admin_key, announcement_key, session_token } = body
   const incomingKey = announcement_key || admin_key
-
   if (isValidAnnouncementKey(incomingKey)) {
     return {
       valid: true,
-      userId: 'anymex_bot',
+      userId: HIKARU_BOT_ID,
       role: 'admin',
-      username: 'AnymeX Bot',
-      avatarUrl: ANIMEX_BOT_AVATAR
+      username: HIKARU_BOT_NAME,
+      avatarUrl: botAvatar
     }
   }
-
-  if (serviceRoleKey && incomingKey === serviceRoleKey) {
+  if (serviceRoleKey && incomingKey && constantTimeEqual(incomingKey, serviceRoleKey)) {
     return {
       valid: true,
       userId: 'admin',
       role: 'owner',
       username: 'Administrator',
-      avatarUrl: ANIMEX_BOT_AVATAR
+      avatarUrl: botAvatar
     }
   }
 
@@ -643,26 +652,10 @@ async function verifyAdmin(supabase: any, req: Request) {
     }
 
     const userId = verifiedUser.provider_user_id
-
-    const { data: owners } = await supabase.from('config').select('value').eq('key', 'owner_users').single()
-    const { data: superAdmins } = await supabase.from('config').select('value').eq('key', 'super_admin_users').single()
-    const { data: admins } = await supabase.from('config').select('value').eq('key', 'admin_users').single()
-    const { data: mods } = await supabase.from('config').select('value').eq('key', 'moderator_users').single()
-
-    const ownerList = owners ? JSON.parse(owners.value) : []
-    const superAdminList = superAdmins ? JSON.parse(superAdmins.value) : []
-    const adminList = admins ? JSON.parse(admins.value) : []
-    const modList = mods ? JSON.parse(mods.value) : []
-
-    let role = ''
-    if (ownerList.includes(userId)) role = 'owner'
-    else if (superAdminList.includes(userId)) role = 'super_admin'
-    else if (adminList.includes(userId)) role = 'admin'
-    else if (modList.includes(userId)) role = 'moderator'
-    else {
+    const role = await getUserRole(supabase, userId)
+    if (!['owner', 'app_owner', 'super_admin', 'admin', 'moderator'].includes(role)) {
       return { valid: false, error: 'Admin or Staff access required' }
     }
-
     return { valid: true, userId, role, username: verifiedUser.username }
   }
 
@@ -673,8 +666,8 @@ async function verifyAdmin(supabase: any, req: Request) {
 // PUBLIC ENDPOINTS
 // ====================================
 
-async function handleListAnnouncements(supabase: any, url: URL) {
-  const appId = url.searchParams.get('app_id') || 'anymex'
+async function handleListAnnouncements(supabase: any, url: URL, req: Request) {
+  const appId = url.searchParams.get('app_id') || HIKARU_APP_ID
   const status = url.searchParams.get('status') || 'published'
   const category = url.searchParams.get('category')
   const page = parseInt(url.searchParams.get('page') || '1')
@@ -682,9 +675,14 @@ async function handleListAnnouncements(supabase: any, url: URL) {
   const userId = url.searchParams.get('user_id')
   const includeRead = url.searchParams.get('include_read') === 'true'
 
-  const validAppIds = ['anymex', 'shonenx', 'animestream']
-  if (!validAppIds.includes(appId)) {
-    return jsonResponse({ error: 'Invalid app_id. Must be one of: anymex, shonenx, animestream' }, 400)
+  if (!HIKARU_ALLOWED_APP_IDS.includes(appId as typeof HIKARU_ALLOWED_APP_IDS[number])) {
+    return jsonResponse({ error: `Invalid app_id. Must be one of: ${HIKARU_ALLOWED_APP_IDS.join(', ')}` }, 400)
+  }
+  if (status !== 'published') {
+    const adminCheck = await verifyAdmin(supabase, req)
+    if (!adminCheck.valid) {
+      return jsonResponse({ error: 'Admin authentication required to view non-published announcements' }, 401)
+    }
   }
 
   // Build query
@@ -769,7 +767,7 @@ async function handleListAnnouncements(supabase: any, url: URL) {
   })
 }
 
-async function handleGetAnnouncement(supabase: any, announcementId: number, url: URL) {
+async function handleGetAnnouncement(supabase: any, announcementId: number, url: URL, req: Request) {
   const { data: announcement, error } = await supabase
     .from('announcements')
     .select('*')
@@ -778,6 +776,14 @@ async function handleGetAnnouncement(supabase: any, announcementId: number, url:
 
   if (error || !announcement) {
     return jsonResponse({ error: 'Announcement not found' }, 404)
+  }
+
+  const isExpired = announcement.expires_at && new Date(announcement.expires_at) <= new Date()
+  if (announcement.status !== 'published' || isExpired) {
+    const adminCheck = await verifyAdmin(supabase, req)
+    if (!adminCheck.valid) {
+      return jsonResponse({ error: 'Announcement not found' }, 404)
+    }
   }
 
   // Increment view count
@@ -844,11 +850,19 @@ async function handleMarkViewed(supabase: any, announcementId: number, req: Requ
 
 async function handleMarkRead(supabase: any, announcementId: number, req: Request) {
   const body = await req.json()
-  const { user_id, app_id } = body
-
-  if (!user_id || !app_id) {
-    return jsonResponse({ error: 'user_id and app_id are required' }, 400)
+  const { client_type, app_id = HIKARU_APP_ID } = body
+  const authToken = extractAuthToken(req, body)
+  if (!authToken || !client_type) {
+    return jsonResponse({ error: 'client_type and access_token are required to mark announcements read' }, 401)
   }
+  const verifiedUser = await verifyClientToken(client_type, authToken)
+  if (!verifiedUser) {
+    return jsonResponse({ error: 'Invalid or expired access token' }, 401)
+  }
+  if (body.user_id && String(body.user_id) !== verifiedUser.provider_user_id) {
+    return jsonResponse({ error: 'user_id does not match authenticated OAuth user' }, 403)
+  }
+  const user_id = verifiedUser.provider_user_id
 
   const { data: announcement } = await supabase
     .from('announcements')
@@ -878,7 +892,7 @@ async function handleGetUnreadCount(supabase: any, url: URL) {
   const userId = url.searchParams.get('user_id')
   const appId = url.searchParams.get('app_id')
 
-  if (!userId || !app_id) {
+  if (!userId || !appId) {
     return jsonResponse({ error: 'user_id and app_id are required' }, 400)
   }
 
@@ -936,9 +950,8 @@ async function handleCreateAnnouncement(supabase: any, req: Request) {
     return jsonResponse({ error: 'app_id, title, short_description, and full_content are required' }, 400)
   }
 
-  const validAppIds = ['anymex', 'shonenx', 'animestream']
-  if (!validAppIds.includes(app_id)) {
-    return jsonResponse({ error: 'Invalid app_id. Must be one of: anymex, shonenx, animestream' }, 400)
+  if (!HIKARU_ALLOWED_APP_IDS.includes(app_id as typeof HIKARU_ALLOWED_APP_IDS[number])) {
+    return jsonResponse({ error: `Invalid app_id. Must be one of: ${HIKARU_ALLOWED_APP_IDS.join(', ')}` }, 400)
   }
 
   if (title.length > 200) {
@@ -967,7 +980,7 @@ async function handleCreateAnnouncement(supabase: any, req: Request) {
     expires_at: expires_at || null,
     author_id: adminCheck.userId,
     author_name: adminCheck.username || 'Staff',
-    author_avatar: adminCheck.avatarUrl || 'https://raw.githubusercontent.com/Shebyyy/AnymeX-Desk/main/public/favicon.gif',
+    author_avatar: adminCheck.avatarUrl || null,
     status: isPublishing ? 'published' : 'draft',
     published_at: isPublishing ? new Date().toISOString() : null
   }
