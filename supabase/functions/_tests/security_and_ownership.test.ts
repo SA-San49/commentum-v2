@@ -330,11 +330,11 @@ function createMockSupabase(initialTables: Record<string, Row[]> = {}) {
   }
 }
 
-const TEST_TOKENS: Record<string, { provider: 'anilist'; provider_user_id: string; username: string; avatar_url: string | null }> = {
-  'anilist:owner-token': { provider: 'anilist', provider_user_id: '7681631', username: 'San121w', avatar_url: null },
-  'anilist:user1-token': { provider: 'anilist', provider_user_id: '11111', username: 'AliceAnime', avatar_url: null },
-  'anilist:user2-token': { provider: 'anilist', provider_user_id: '22222', username: 'BobManga', avatar_url: null },
-  'anilist:superadmin-token': { provider: 'anilist', provider_user_id: '33333', username: 'SuperMod', avatar_url: null },
+const TEST_TOKENS: Record<string, { provider: 'anilist'; provider_user_id: string; username: string; avatar_url?: string }> = {
+  'anilist:owner-token': { provider: 'anilist', provider_user_id: '7681631', username: 'San121w', avatar_url: undefined },
+  'anilist:user1-token': { provider: 'anilist', provider_user_id: '11111', username: 'AliceAnime', avatar_url: undefined },
+  'anilist:user2-token': { provider: 'anilist', provider_user_id: '22222', username: 'BobManga', avatar_url: undefined },
+  'anilist:superadmin-token': { provider: 'anilist', provider_user_id: '33333', username: 'SuperMod', avatar_url: undefined },
 }
 
 const mockVerifyToken = async (clientType: string, token: string) => {
