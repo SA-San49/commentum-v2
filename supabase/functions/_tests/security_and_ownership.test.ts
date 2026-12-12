@@ -1397,7 +1397,8 @@ registerTest('blocker-2 identity: prevents numeric ID collisions across AniList,
 
   // syncCommentumRole updates ONLY the target provider and writes provider-qualified config entries
   await syncCommentumRole(sb, 'moderator', 'mal', '99900')
-  const modCfg = JSON.parse(sb.tables.config.find((c: any) => c.key === 'moderator_users').value)
+  const modCfgRow = sb.tables.config.find((c: any) => c.key === 'moderator_users')
+  const modCfg = JSON.parse(modCfgRow?.value || '[]')
   assert(modCfg.includes('mal:99900'), 'syncCommentumRole must store provider-qualified mal:99900')
   assert(!modCfg.includes('99900'), 'syncCommentumRole must never store bare numeric ID')
 
