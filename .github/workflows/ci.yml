@@ -99,6 +99,7 @@ jobs:
               'CREATE OR REPLACE VIEW public.public_user_points',
               'REVOKE ALL ON FUNCTION public.get_user_points(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
               'REVOKE ALL ON FUNCTION public.get_user_points_base(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
+              'REVOKE ALL ON FUNCTION public.get_user_points_cached(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
               'REVOKE ALL ON FUNCTION public.get_unified_user_record(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
               'REVOKE ALL ON public.commentum_user_summary FROM PUBLIC, anon, authenticated;',
               'CREATE OR REPLACE FUNCTION public.get_public_user_points(',

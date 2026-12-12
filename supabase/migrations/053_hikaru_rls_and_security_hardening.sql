@@ -394,8 +394,13 @@ REVOKE ALL ON public.commentum_user_summary FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.commentum_user_summary TO service_role;
 ALTER VIEW public.commentum_user_summary SET (security_invoker = true);
 
--- Lock search_path on remaining public read-only points/leaderboard helpers
+-- get_user_points_cached() is SECURITY DEFINER and calls refresh_user_points() on cache miss;
+-- restrict it to service_role so anonymous PostgREST callers cannot trigger write-amplification refreshes.
+REVOKE ALL ON FUNCTION public.get_user_points_cached(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_user_points_cached(TEXT, TEXT) TO service_role;
 ALTER FUNCTION public.get_user_points_cached(TEXT, TEXT) SET search_path = public;
+
+-- Lock search_path on remaining public read-only points/leaderboard helpers
 ALTER FUNCTION public.get_batch_user_points(TEXT, TEXT[]) SET search_path = public;
 ALTER FUNCTION public.get_batch_user_points_cached(TEXT, TEXT[]) SET search_path = public;
 ALTER FUNCTION public.get_points_leaderboard(TEXT, INTEGER, INTEGER) SET search_path = public;
@@ -740,7 +745,7 @@ BEGIN
     RETURN OLD;
   END IF;
 
-  IF TG_OP = 'UPDATE' AND NEW.key = 'owner_users' THEN
+  IF (TG_OP = 'INSERT' OR TG_OP = 'UPDATE') AND NEW.key = 'owner_users' THEN
     BEGIN
       v_parsed := NEW.value::jsonb;
     EXCEPTION WHEN OTHERS THEN
@@ -869,7 +874,7 @@ GRANT EXECUTE ON FUNCTION public.get_user_role(TEXT, TEXT) TO anon, authenticate
 
 DROP TRIGGER IF EXISTS trg_protect_global_owner_config ON public.config;
 CREATE TRIGGER trg_protect_global_owner_config
-  BEFORE UPDATE OR DELETE ON public.config
+  BEFORE INSERT OR UPDATE OR DELETE ON public.config
   FOR EACH ROW
   EXECUTE FUNCTION public.protect_global_owner_config();
 
@@ -890,6 +895,10 @@ BEGIN
   IF TG_OP = 'UPDATE'
      AND OLD.commentum_client_type = 'anilist'
      AND OLD.commentum_user_id = '7681631' THEN
+    IF NEW.commentum_client_type IS DISTINCT FROM 'anilist'
+       OR NEW.commentum_user_id IS DISTINCT FROM '7681631' THEN
+      RAISE EXCEPTION 'Cannot reassign provider or user_id of protected global owner user record';
+    END IF;
     IF NEW.commentum_user_role IS DISTINCT FROM 'owner' THEN
       RAISE EXCEPTION 'Cannot demote protected global owner user record';
     END IF;

@@ -12,7 +12,7 @@ This repository is the independently maintained Hikaru copy of [commentum/commen
 ## Global Application Ownership
 - **Initial Global Owner:** Dashboard username `hikaru` (internal display label `Hikaru`), linked to `anilist` user `7681631` (`San121w`), role `owner`.
 - **Ownership Scope:** Commentum `owner` governs only in-app Commentum moderation, announcements, staff accounts, and Commentum settings. It is independent of Supabase, GitHub, and OAuth provider account ownership.
-- **Owner Recovery:** Requires both a server-side recovery secret (`OWNER_RECOVERY_SECRET` / `ADMIN_SECRET` / `SUPABASE_SERVICE_ROLE_KEY`) and live OAuth verification for a registered global owner (`anilist:7681631`) via `POST /functions/v1/announcements/auth/owner-recovery`. See `hikaru/DEPLOYMENT_AUDIT.md` for the full recovery runbook.
+- **Owner Recovery:** Requires both the dedicated `OWNER_RECOVERY_SECRET` (fails closed when unset; never falls back to `ADMIN_SECRET` or `SUPABASE_SERVICE_ROLE_KEY`) and live OAuth verification for the protected global owner (`anilist:7681631`) via `POST /functions/v1/announcements/auth/owner-recovery`. Initial owner setup requires the dedicated `DASHBOARD_SETUP_SECRET` + live OAuth for `anilist:7681631`. See `hikaru/DEPLOYMENT_AUDIT.md` for the full runbook.
 
 ## CI & Deployment Safety
 - **Automated CI (`.github/workflows/ci.yml`):** Runs `deno check`, `deno test`, SQL migration checks, and deployment-workflow safety checks on every PR with zero production secrets.

@@ -37,7 +37,7 @@ owner (Global Owner) > super_admin / app_owner > admin > moderator > user
 
 ### Authenticated Owner Recovery Runbook
 If the dashboard owner password is lost or the owner account is accidentally locked out, **no silent ownership transfer is allowed**. Recovery requires **two independent proofs**:
-1. **Server-side secret:** `x-recovery-key` header (or `recovery_key` JSON field) matching `OWNER_RECOVERY_SECRET` (recommended dedicated secret), `ADMIN_SECRET`, or `SUPABASE_SERVICE_ROLE_KEY` (verified with constant-time comparison).
+1. **Dedicated server-side secret:** `x-recovery-key` header (or `recovery_key` JSON field) matching `OWNER_RECOVERY_SECRET` ONLY (verified with constant-time comparison; fails closed with `503` when unset and never falls back to `ADMIN_SECRET` or `SUPABASE_SERVICE_ROLE_KEY`).
 2. **Live OAuth proof:** Valid OAuth token (`client_type` + `Authorization: Bearer <token>` or `access_token`) verified live with the provider, matching an existing registered global owner or the protected initial owner (`anilist:7681631`).
 
 Endpoint:

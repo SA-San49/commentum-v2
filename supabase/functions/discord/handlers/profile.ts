@@ -1,5 +1,6 @@
 import { createErrorResponse, createEmbedResponse, createDiscordResponse } from '../utils.ts'
-import { canModerate } from '../../shared/auth.ts'
+import { canModerate, resolveEffectiveTargetRole } from '../../shared/auth.ts'
+import { sanitizePublicUserPointsData } from '../../points/privacy.ts'
 
 // Rich read-only views and staff tools:
 //   /user /comment /stats /queue /modlog /note /bans /leaderboard /mypoints
@@ -113,7 +114,7 @@ export async function handleUserCommand(supabase: any, options: any[], userRole:
     const input = opt(options, 'user_id')
     if (!input) return createErrorResponse('user_id is required.')
     const section = String(opt(options, 'section') || 'all')
-    const staff = true // channels are private: show everything to whoever can run the command
+    const staff = isStaff(userRole)
 
     const { rows, error } = await findUserRows(supabase, String(input), opt(options, 'platform'))
     if (error) return createErrorResponse(error)
@@ -166,16 +167,16 @@ export async function handleUserCommand(supabase: any, options: any[], userRole:
       const status = rows.map((r) => {
         const s: string[] = []
         if (activeUntil(r.commentum_user_banned, r.commentum_user_banned_until)) s.push('🔨 banned')
-        if (activeUntil(r.commentum_user_shadow_banned, r.commentum_user_shadow_banned_until)) s.push('👻 shadow-banned')
+        if (staff && activeUntil(r.commentum_user_shadow_banned, r.commentum_user_shadow_banned_until)) s.push('👻 shadow-banned')
         if (activeUntil(r.commentum_user_muted, r.commentum_user_muted_until)) s.push(`🔇 muted ${untilText(r.commentum_user_muted_until)}`)
-        if ((r.commentum_user_warnings || 0) > 0) s.push(`⚠️ ${r.commentum_user_warnings} warning(s)`)
+        if (staff && (r.commentum_user_warnings || 0) > 0) s.push(`⚠️ ${r.commentum_user_warnings} warning(s)`)
         return `**${platformLabel(r.commentum_client_type)}**: ${s.length ? s.join(', ') : '✅ clean'}`
       }).join('\n')
       fields.push(f('Status', status, false))
       if (rows[0]._partial) desc += '\n*No commentum profile row yet, only comment data exists.*'
     }
 
-    if (want('moderation')) {
+    if (staff && want('moderation')) {
       const fields: any[] = []
       groups.push({ key: 'moderation', fields })
       for (const r of rows) {
@@ -199,12 +200,10 @@ export async function handleUserCommand(supabase: any, options: any[], userRole:
     if (want('points')) {
       const fields: any[] = []
       groups.push({ key: 'points', fields })
-      const pts = await pointsFor(supabase, rows[0])
+      const rawPts = await pointsFor(supabase, rows[0])
+      const pts = staff ? rawPts : sanitizePublicUserPointsData(rawPts)
       const al = aliases(rows[0].commentum_client_type)
-      const { data: up } = await supabase.from('user_points').select('*').eq('user_id', uid).in('client_type', al).limit(1)
-      const { data: spends } = await supabase.from('user_point_spends').select('points').eq('user_id', uid).in('client_type', al)
-      const { data: ads } = await supabase.from('user_ad_rewards').select('points').eq('user_id', uid).in('client_type', al)
-      const { data: adj } = await supabase.from('user_point_adjustments').select('id, points, reason, created_by, created_at').eq('user_id', uid).in('client_type', al).order('created_at', { ascending: false }).limit(5)
+      const { data: up } = await supabase.from('user_points').select('current_streak, longest_streak, last_activity_date').eq('user_id', uid).in('client_type', al).limit(1)
       if (pts) {
         fields.push(f('Balance', pts.display_points ?? pts.points ?? 0))
         fields.push(f('Real points', fmt(pts.real_points ?? pts.points ?? 0)))
@@ -214,10 +213,15 @@ export async function handleUserCommand(supabase: any, options: any[], userRole:
       } else fields.push(f('Balance', 'No points data', false))
       const u0 = up?.[0]
       fields.push(f('Streak', u0 ? `${u0.current_streak} (best ${u0.longest_streak}) · last active ${u0.last_activity_date || 'n/a'}` : 'n/a', false))
-      fields.push(f('Spent', fmt((spends || []).reduce((s: number, x: any) => s + x.points, 0)) + ` (${(spends || []).length} purchases)`))
-      fields.push(f('Ad rewards', fmt((ads || []).reduce((s: number, x: any) => s + x.points, 0)) + ` (${(ads || []).length} claims)`))
-      if (adj?.length)
-        fields.push(f('Recent adjustments', adj.map((a: any) => `${a.points > 0 ? '+' : ''}${fmt(a.points)} · ${clip(a.reason, 50)}`).join('\n'), false))
+      if (staff) {
+        const { data: spends } = await supabase.from('user_point_spends').select('points').eq('user_id', uid).in('client_type', al)
+        const { data: ads } = await supabase.from('user_ad_rewards').select('points').eq('user_id', uid).in('client_type', al)
+        const { data: adj } = await supabase.from('user_point_adjustments').select('id, points, reason, created_by, created_at').eq('user_id', uid).in('client_type', al).order('created_at', { ascending: false }).limit(5)
+        fields.push(f('Spent', fmt((spends || []).reduce((s: number, x: any) => s + x.points, 0)) + ` (${(spends || []).length} purchases)`))
+        fields.push(f('Ad rewards', fmt((ads || []).reduce((s: number, x: any) => s + x.points, 0)) + ` (${(ads || []).length} claims)`))
+        if (adj?.length)
+          fields.push(f('Recent adjustments', adj.map((a: any) => `${a.points > 0 ? '+' : ''}${fmt(a.points)} · ${clip(a.reason, 50)}`).join('\n'), false))
+      }
     }
 
     if (want('customization')) {
@@ -312,7 +316,7 @@ export async function handleCommentCommand(supabase: any, options: any[], userRo
     if (!id) return createErrorResponse('comment_id is required.')
     const { data: c, error } = await supabase.from('comments').select('*').eq('id', id).single()
     if (error || !c) return createErrorResponse('Comment not found.')
-    const staff = true // channels are private: show everything to whoever can run the command
+    const staff = isStaff(userRole)
 
     const replies = await count(supabase.from('comments').select('id', { count: 'exact', head: true }).eq('parent_id', c.id).eq('deleted', false))
     const reports = safeJson(c.reports, [])
@@ -367,7 +371,7 @@ export async function handleCommentCommand(supabase: any, options: any[], userRo
 // ═════════════════════════════ /stats ═════════════════════════════
 export async function handleStatsCommand(supabase: any, userRole: string, options: any[] = []) {
   try {
-    const staff = true // channels are private: show everything to whoever can run the command
+    const staff = isStaff(userRole)
     const nowIso = new Date().toISOString()
     const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString()
     const head = (t: string) => supabase.from(t).select('*', { count: 'exact', head: true })
@@ -538,7 +542,8 @@ export async function handleNoteCommand(supabase: any, moderatorId: string, mode
       return createEmbedResponse(`📝 Notes: ${rows[0].commentum_username}`, lines.length ? clip(lines.join('\n'), 4000) : 'No notes.', [], 0xFDCB6E, { text: `ID ${uid}` }, undefined, false)
     }
     for (const r of rows) {
-      if (!canModerate(userRole, r.commentum_user_role || 'user')) return createErrorResponse('Cannot edit notes on a user with equal or higher role.')
+      const effectiveRole = await resolveEffectiveTargetRole(supabase, r.commentum_client_type, r.commentum_user_id, r.commentum_user_role)
+      if (!canModerate(userRole, effectiveRole)) return createErrorResponse('Cannot edit notes on a user with equal or higher role.')
     }
     if (action === 'add') {
       if (!text) return createErrorResponse('text is required to add a note.')
@@ -622,7 +627,8 @@ export async function handleMyPointsCommand(supabase: any, discordUserId: string
   try {
     if (!registration) return createErrorResponse('You are not registered yet. Use `/register` first.')
     const row = { commentum_client_type: registration.platform_type, commentum_user_id: registration.platform_user_id }
-    const pts = await pointsFor(supabase, row)
+    const rawPts = await pointsFor(supabase, row)
+    const pts = sanitizePublicUserPointsData(rawPts)
     if (!pts) return createErrorResponse('No points data found for your account yet.')
     const al = aliases(registration.platform_type)
     const { data: up } = await supabase.from('user_points').select('current_streak, longest_streak, last_activity_date').eq('user_id', registration.platform_user_id).in('client_type', al).limit(1)
@@ -650,15 +656,19 @@ export async function handlePurgeCommand(supabase: any, moderatorId: string, mod
     const { rows, error } = await findUserRows(supabase, String(input), opt(options, 'platform'))
     if (error) return createErrorResponse(error)
     const uid = String(rows[0].commentum_user_id)
-    for (const r of rows) if (!canModerate(userRole, r.commentum_user_role || 'user')) return createErrorResponse('Cannot moderate a user with equal or higher role.')
-    const n = await count(supabase.from('comments').select('id', { count: 'exact', head: true }).eq('user_id', uid).eq('deleted', false))
+    for (const r of rows) {
+      const effectiveRole = await resolveEffectiveTargetRole(supabase, r.commentum_client_type, r.commentum_user_id, r.commentum_user_role)
+      if (!canModerate(userRole, effectiveRole)) return createErrorResponse('Cannot moderate a user with equal or higher role.')
+    }
+    const targetClientVariants = [...new Set(rows.flatMap((r) => aliases(r.commentum_client_type)))]
+    const n = await count(supabase.from('comments').select('id', { count: 'exact', head: true }).eq('user_id', uid).in('client_type', targetClientVariants).eq('deleted', false))
     if (n === 0) return createErrorResponse('This user has no live comments.')
     if (!confirm) return createDiscordResponse(`⚠️ This will delete **${fmt(n)}** comment(s) by **${rows[0].commentum_username}** (\`${uid}\`).\nRun again with \`confirm:true\` to proceed.`, false)
     const { error: e } = await supabase.from('comments').update({
       deleted: true, deleted_at: new Date().toISOString(), deleted_by: moderatorId,
       moderated: true, moderated_at: new Date().toISOString(), moderated_by: moderatorId,
       moderation_action: 'purge', moderation_reason: reason,
-    }).eq('user_id', uid).eq('deleted', false)
+    }).eq('user_id', uid).in('client_type', targetClientVariants).eq('deleted', false)
     if (e) throw e
     for (const r of rows) {
       await supabase.from('commentum_users').update({

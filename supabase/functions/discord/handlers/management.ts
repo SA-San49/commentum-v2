@@ -386,7 +386,7 @@ export async function handlePromoteCommand(supabase: any, moderatorId: string, m
     const targetIdentity = formatProviderIdentity(targetProvider, targetUserId)!
     const targetVariants = providerDbVariants(targetProvider)
 
-    if (isSameProviderIdentity(registration?.platform, registration?.platform_user_id, targetProvider, targetUserId)) {
+    if (isSameProviderIdentity(registration?.platform_type || registration?.platform, registration?.platform_user_id, targetProvider, targetUserId)) {
       return createErrorResponse('Cannot change your own role.')
     }
 
@@ -525,7 +525,7 @@ export async function handleDemoteCommand(supabase: any, moderatorId: string, mo
     const targetIdentity = formatProviderIdentity(targetProvider, targetUserId)!
     const targetVariants = providerDbVariants(targetProvider)
 
-    if (isSameProviderIdentity(registration?.platform, registration?.platform_user_id, targetProvider, targetUserId)) {
+    if (isSameProviderIdentity(registration?.platform_type || registration?.platform, registration?.platform_user_id, targetProvider, targetUserId)) {
       return createErrorResponse('Cannot change your own role.')
     }
 
@@ -913,7 +913,7 @@ export async function handleReportCommand(supabase: any, reporterId: string, rep
     }
 
     // Prevent self-reporting
-    if (comment.user_id === registration.platform_user_id) {
+    if (isSameProviderIdentity(comment.client_type, comment.user_id, registration?.platform_type || registration?.platform, registration?.platform_user_id)) {
       return createErrorResponse('Cannot report your own comment.')
     }
 

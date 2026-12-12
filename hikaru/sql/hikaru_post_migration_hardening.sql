@@ -14,6 +14,6 @@
 -- If you later want to assign Hikaru's own verified AniList/MAL owner
 -- user IDs without modifying migrations, run manually in SQL Editor:
 --   UPDATE public.config
---   SET value = '["<YOUR_VERIFIED_PROVIDER_USER_ID>"]'
+--   SET value = '["anilist:<YOUR_VERIFIED_ANILIST_USER_ID>"]'
 --   WHERE key = 'app_owner_users';
 -- =====================================================================

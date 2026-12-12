@@ -1803,3 +1803,29 @@ registerTest('blocker-4 workflow: hikaru-deploy.yml rejects simultaneous dry_run
   assertEquals(applyGuardWithDryRun.code, 1, 'Apply Database Migrations shell guard must abort if DRY_RUN_MIGRATIONS=true')
   assert(applyGuardWithDryRun.stdout.includes('refusing to apply migrations'))
 })
+
+registerTest('Phase 2 regression: Discord handlers use platform_type, staff-gated profile privacy, provider-scoped purge, and 053 revokes get_user_points_cached', async () => {
+  const modSrc = await readRepoFile('supabase/functions/discord/handlers/mod.ts')
+  const mgmtSrc = await readRepoFile('supabase/functions/discord/handlers/management.ts')
+  const profSrc = await readRepoFile('supabase/functions/discord/handlers/profile.ts')
+  const sql053 = await readRepoFile('supabase/migrations/053_hikaru_rls_and_security_hardening.sql')
+
+  // discord_users schema column is platform_type (not platform)
+  assert(modSrc.includes('registration?.platform_type || registration?.platform'), 'mod.ts must read registration.platform_type')
+  assert(!/getUserRole\(supabase,\s*registration\.platform\b/.test(modSrc), 'mod.ts must not pass bare registration.platform to getUserRole')
+  assert(mgmtSrc.includes('registration?.platform_type || registration?.platform'), 'management.ts must read registration.platform_type')
+  assert(!mgmtSrc.includes('comment.user_id === registration.platform_user_id'), 'management.ts must not compare bare comment.user_id without provider')
+
+  // profile.ts must not hardcode staff = true and must sanitize public points & use resolveEffectiveTargetRole
+  assert(!profSrc.includes('const staff = true'), 'profile.ts must never hardcode staff = true')
+  assert(profSrc.includes('const staff = isStaff(userRole)'), 'profile.ts must compute staff via isStaff(userRole)')
+  assert(profSrc.includes("if (staff && want('moderation'))"), 'profile.ts must gate moderation section on staff')
+  assert(profSrc.includes('sanitizePublicUserPointsData'), 'profile.ts must sanitize public points output')
+  assert(profSrc.includes('resolveEffectiveTargetRole(supabase, r.commentum_client_type, r.commentum_user_id, r.commentum_user_role)'), 'profile.ts /note and /purge must check resolveEffectiveTargetRole')
+  assert(profSrc.includes(".in('client_type', targetClientVariants)"), 'profile.ts /purge must scope comment deletion by provider')
+
+  // 053 must revoke get_user_points_cached and guard INSERT on owner_users + PK mutation on anilist:7681631
+  assert(sql053.includes('REVOKE ALL ON FUNCTION public.get_user_points_cached(TEXT, TEXT) FROM PUBLIC, anon, authenticated;'), '053 must revoke get_user_points_cached from public roles')
+  assert(sql053.includes('BEFORE INSERT OR UPDATE OR DELETE ON public.config'), '053 must guard INSERT as well as UPDATE/DELETE on config.owner_users')
+  assert(sql053.includes("Cannot reassign provider or user_id of protected global owner user record"), '053 must prevent reassigning anilist:7681631 row identity')
+})

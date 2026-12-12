@@ -89,7 +89,8 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
           .select('id, user_id, user_role, username, client_type, content, media_id, media_type, media_title')
           .eq('id', commentId)
           .single()
-        if (comment && !isSameProviderIdentity(comment.client_type, comment.user_id, registration?.platform, registration?.platform_user_id)) {
+        const regProvider = registration?.platform_type || registration?.platform
+        if (comment && !isSameProviderIdentity(comment.client_type, comment.user_id, regProvider, registration?.platform_user_id)) {
           const effectiveAuthorRole = await resolveEffectiveTargetRole(supabase, comment.client_type, comment.user_id, comment.user_role)
           if (!canModerate(userRole, effectiveAuthorRole)) {
             return createDiscordResponse('❌ Cannot delete comment from a user with equal or higher role.', true)
@@ -604,7 +605,7 @@ async function handleButtonInteraction(supabase: any, interaction: any): Promise
         }
 
         // Allow user to delete their own comment (provider-aware), or if moderator can moderate target user
-        const isSelf = isSameProviderIdentity(comment.client_type, comment.user_id, registration?.platform, registration?.platform_user_id)
+        const isSelf = isSameProviderIdentity(comment.client_type, comment.user_id, registration?.platform_type || registration?.platform, registration?.platform_user_id)
         const targetUserRole = await resolveEffectiveTargetRole(supabase, comment.client_type, comment.user_id, comment.user_role)
         if (!isSelf && !canModerate(userRole, targetUserRole)) {
           return createButtonResponse(`❌ Cannot delete comment from **${targetUserRole}**. You need higher role.`, true)
@@ -1065,11 +1066,12 @@ function createButtonResponse(content: string, ephemeral: boolean = false): Resp
 
 // Resolve the effective role strictly for the registered (platform, platform_user_id) pair.
 // Never resolves bare Discord snowflakes or cross-provider numeric IDs.
-async function resolveRole(supabase: any, _discordUserId: string, registration: any): Promise<string> {
+export async function resolveRole(supabase: any, _discordUserId: string, registration: any): Promise<string> {
   let role = registration?.user_role || 'user'
-  if (registration?.platform && registration?.platform_user_id) {
+  const regProvider = registration?.platform_type || registration?.platform
+  if (regProvider && registration?.platform_user_id) {
     try {
-      const r = await getUserRole(supabase, registration.platform, registration.platform_user_id)
+      const r = await getUserRole(supabase, regProvider, registration.platform_user_id)
       if ((ROLE_HIERARCHY[r] || 0) > (ROLE_HIERARCHY[role] || 0)) role = r
     } catch (_e) { /* keep current */ }
   }
