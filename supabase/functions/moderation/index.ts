@@ -67,7 +67,7 @@ serve(async (req) => {
     }
 
     // Verify admin access with verified user_id
-    const adminVerification = await verifyAdminAccess(supabase, moderator_id)
+    const adminVerification = await verifyAdminAccess(supabase, verifiedUser.provider, moderator_id)
     if (!adminVerification.valid) {
       return new Response(
         JSON.stringify({ error: adminVerification.reason || 'Insufficient permissions' }),
@@ -558,7 +558,7 @@ async function handleWarnUser(supabase: any, params: any) {
 
   // Check permissions across all platforms & global owner registry
   for (const user of targetUsers) {
-    const effectiveRole = await resolveEffectiveTargetRole(supabase, target_user_id, user.commentum_user_role)
+    const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, target_user_id, user.commentum_user_role)
     if (!canModerate(moderatorRole, effectiveRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot moderate user with equal or higher role' }),
@@ -710,7 +710,7 @@ async function handleBanUser(supabase: any, params: any) {
 
   // Check permissions across all platforms & global owner registry
   for (const user of targetUsers) {
-    const effectiveRole = await resolveEffectiveTargetRole(supabase, target_user_id, user.commentum_user_role)
+    const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, target_user_id, user.commentum_user_role)
     if (!canModerate(moderatorRole, effectiveRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot ban user with equal or higher role' }),
@@ -892,7 +892,7 @@ async function handleUnwarnUser(supabase: any, params: any) {
 
   // Check permissions using authoritative effective role
   for (const user of targetUsers) {
-    const effectiveRole = await resolveEffectiveTargetRole(supabase, target_user_id, user.commentum_user_role)
+    const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, target_user_id, user.commentum_user_role)
     if (!canModerate(moderatorRole, effectiveRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot moderate user with equal or higher role' }),
@@ -992,7 +992,7 @@ async function handleMuteUser(supabase: any, params: any) {
   const userNotes = targetUsers?.[0]?.commentum_user_notes || ''
 
   for (const user of targetUsers) {
-    const effectiveRole = await resolveEffectiveTargetRole(supabase, target_user_id, user.commentum_user_role)
+    const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, target_user_id, user.commentum_user_role)
     if (!canModerate(moderatorRole, effectiveRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot mute user with equal or higher role' }),

@@ -61,8 +61,10 @@ export const HIKARU_INITIAL_OWNER = {
   linkedProviderUsername: 'San121w',
 } as const
 
-export const HIKARU_PROTECTED_OWNER_IDS = [
-  HIKARU_INITIAL_OWNER.linkedProviderUserId,
+// Strictly provider-qualified protected global owner identities (provider:user_id).
+// Bare numeric IDs are never trusted because AniList, MAL, and SIMKL ID spaces overlap.
+export const HIKARU_PROTECTED_OWNER_IDENTITIES = [
+  `${HIKARU_INITIAL_OWNER.linkedProvider}:${HIKARU_INITIAL_OWNER.linkedProviderUserId}`,
 ] as const
 
 export const HIKARU_BOT_ID = 'hikaru_bot'

@@ -2,7 +2,9 @@ import {
   getUserRole,
   constantTimeEqual,
   extractAuthToken,
-  isProtectedOwnerId,
+  isProtectedOwner,
+  isSameProviderIdentity,
+  normalizeProvider,
   writeOwnershipAuditLog,
 } from '../shared/auth.ts'
 import { verifyClientToken, VerifiedUser, normalizeClientType } from '../shared/clientAuth.ts'
@@ -181,7 +183,7 @@ export async function handleAnnouncementsRequest(req: Request, deps: Announcemen
         return await handleAuthStatus(supabase, req)
       }
       if (method === 'POST' && authAction === 'setup') {
-        return await handleAuthSetup(supabase, req, getEnv)
+        return await handleAuthSetup(supabase, req, verifyTokenFn, getEnv)
       }
       if (method === 'POST' && authAction === 'owner-recovery') {
         return await handleOwnerRecovery(supabase, req, verifyTokenFn, getEnv)
@@ -307,46 +309,116 @@ async function handleAuthStatus(supabase: any, req: Request) {
   })
 }
 
-async function handleAuthSetup(supabase: any, req: Request, getEnv: (k: string) => string | undefined) {
+/**
+ * Hardened Global Owner Setup endpoint.
+ * Requires ALL of:
+ *  1) Dedicated DASHBOARD_SETUP_SECRET configured on server (fails closed if unset; NEVER falls back to ADMIN_SECRET or SUPABASE_SERVICE_ROLE_KEY)
+ *  2) Matching setup key supplied via body.setup_key or x-setup-key header
+ *  3) Live-verified OAuth authentication proving ownership of the protected global owner identity (anilist:7681631)
+ *  4) Derived owner identity strictly from the verified OAuth response (rejects spoofed/mismatched client-supplied linked IDs)
+ */
+async function handleAuthSetup(
+  supabase: any,
+  req: Request,
+  verifyTokenFn: (clientType: string, accessToken: string) => Promise<VerifiedUser | null>,
+  getEnv: (k: string) => string | undefined
+) {
   const users = await getDashboardUsers(supabase)
   if (users.length > 0) {
     return jsonResponse({ error: 'Master account has already been initialized' }, 403)
   }
 
   const body = await req.json().catch(() => ({}))
-  const setupSecrets = [
-    getEnv('DASHBOARD_SETUP_SECRET'),
-    getEnv('ADMIN_SECRET'),
-    getEnv('SUPABASE_SERVICE_ROLE_KEY'),
-  ].filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
 
-  const headerToken = req.headers.get('x-setup-key') || req.headers.get('x-admin-key') || extractToken(req)
-  const suppliedSetupKey = (typeof body.setup_key === 'string' && body.setup_key.trim()) ? body.setup_key.trim() : headerToken
-  const hasValidSetupKey = !!suppliedSetupKey && setupSecrets.some((s) => constantTimeEqual(suppliedSetupKey, s.trim()))
-  if (!hasValidSetupKey) {
-    return jsonResponse({ error: 'Valid setup_key is required to initialize the Master Owner account' }, 401)
+  // Factor 1: Dedicated DASHBOARD_SETUP_SECRET only (fail closed if unset; no ADMIN_SECRET or service-role fallback)
+  const dedicatedSetupSecret = getEnv('DASHBOARD_SETUP_SECRET')?.trim() || ''
+  if (!dedicatedSetupSecret) {
+    await writeOwnershipAuditLog(supabase, {
+      event_type: 'owner_setup_denied',
+      reason: 'DASHBOARD_SETUP_SECRET is not configured',
+    })
+    return jsonResponse({ error: 'Dashboard setup is disabled because DASHBOARD_SETUP_SECRET is not configured' }, 503)
+  }
+
+  const headerSetupKey = req.headers.get('x-setup-key')?.trim() || ''
+  const bodySetupKey = typeof body.setup_key === 'string' ? body.setup_key.trim() : ''
+  const suppliedSetupKey = bodySetupKey || headerSetupKey
+
+  if (!suppliedSetupKey || !constantTimeEqual(suppliedSetupKey, dedicatedSetupSecret)) {
+    await writeOwnershipAuditLog(supabase, {
+      event_type: 'owner_setup_denied',
+      reason: 'Invalid or missing dedicated setup secret',
+    })
+    return jsonResponse({ error: 'Valid DASHBOARD_SETUP_SECRET setup_key is required to initialize the Master Owner account' }, 401)
+  }
+
+  // Factor 2: Live-verified OAuth authentication (never trust client-supplied linked_user_id/provider)
+  const clientType = String(body.client_type || req.headers.get('x-client-type') || '').trim()
+  const oauthToken = extractAuthToken(req, body)
+  if (!clientType || !oauthToken) {
+    await writeOwnershipAuditLog(supabase, {
+      event_type: 'owner_setup_denied',
+      reason: 'Missing OAuth credentials for owner setup',
+    })
+    return jsonResponse({ error: 'Verified provider OAuth token (client_type and access_token or Authorization Bearer) is required for owner setup' }, 401)
+  }
+
+  const verifiedUser = await verifyTokenFn(clientType, oauthToken)
+  if (!verifiedUser) {
+    await writeOwnershipAuditLog(supabase, {
+      event_type: 'owner_setup_denied',
+      reason: 'Invalid or expired OAuth token during owner setup',
+    })
+    return jsonResponse({ error: 'Invalid or expired provider OAuth token' }, 401)
+  }
+
+  const verifiedProvider = normalizeProvider(verifiedUser.provider)
+  const verifiedId = String(verifiedUser.provider_user_id || '').trim()
+
+  // Reject any attempt to supply a mismatched client-side linked provider or user ID
+  if (body.linked_client_type !== undefined && String(body.linked_client_type).trim() !== '') {
+    if (normalizeProvider(body.linked_client_type) !== verifiedProvider) {
+      await writeOwnershipAuditLog(supabase, {
+        event_type: 'owner_setup_denied',
+        actor_id: verifiedId,
+        reason: 'Client-supplied linked_client_type did not match verified OAuth provider',
+        metadata: { verified_provider: verifiedProvider },
+      })
+      return jsonResponse({ error: 'Supplied linked_client_type does not match verified OAuth provider' }, 403)
+    }
+  }
+  if (body.linked_user_id !== undefined && String(body.linked_user_id).trim() !== '') {
+    if (String(body.linked_user_id).trim() !== verifiedId) {
+      await writeOwnershipAuditLog(supabase, {
+        event_type: 'owner_setup_denied',
+        actor_id: verifiedId,
+        reason: 'Client-supplied linked_user_id did not match verified OAuth identity',
+        metadata: { verified_provider: verifiedProvider },
+      })
+      return jsonResponse({ error: 'Supplied linked_user_id does not match verified OAuth identity' }, 403)
+    }
+  }
+
+  // Strictly bind initial global owner setup to the protected owner identity (anilist:7681631)
+  if (!isProtectedOwner(verifiedProvider, verifiedId)) {
+    await writeOwnershipAuditLog(supabase, {
+      event_type: 'owner_setup_denied',
+      actor_id: verifiedId,
+      reason: 'Verified OAuth identity is not the protected global owner',
+      metadata: { verified_provider: verifiedProvider },
+    })
+    return jsonResponse({ error: 'Only the protected global owner identity (anilist:7681631) may initialize the Master Owner account' }, 403)
   }
 
   const {
     username = HIKARU_INITIAL_OWNER.username,
     password,
     display_name = HIKARU_INITIAL_OWNER.displayName,
-    linked_client_type = HIKARU_INITIAL_OWNER.linkedProvider,
-    linked_user_id = HIKARU_INITIAL_OWNER.linkedProviderUserId,
-    linked_username = HIKARU_INITIAL_OWNER.linkedProviderUsername,
   } = body
 
   if (!password || typeof password !== 'string' || password.length < 8) {
     return jsonResponse({ error: 'Password must be at least 8 characters' }, 400)
   }
-
-  const resolvedLinkedId = linked_user_id && String(linked_user_id).trim()
-    ? String(linked_user_id).trim()
-    : HIKARU_INITIAL_OWNER.linkedProviderUserId
-
-  const resolvedLinkedUsername = linked_username && String(linked_username).trim()
-    ? String(linked_username).trim()
-    : (resolvedLinkedId === HIKARU_INITIAL_OWNER.linkedProviderUserId ? HIKARU_INITIAL_OWNER.linkedProviderUsername : null)
 
   const { hash, salt } = await hashPassword(password)
   const masterUser = await saveDashboardUser(supabase, {
@@ -355,27 +427,28 @@ async function handleAuthSetup(supabase: any, req: Request, getEnv: (k: string) 
     salt,
     role: 'owner',
     display_name: String(display_name).trim() || HIKARU_INITIAL_OWNER.displayName,
-    linked_client_type: normalizeClientType(linked_client_type || HIKARU_INITIAL_OWNER.linkedProvider),
-    linked_user_id: resolvedLinkedId,
-    linked_username: resolvedLinkedUsername || undefined,
+    linked_client_type: verifiedProvider,
+    linked_user_id: verifiedId,
+    linked_username: verifiedUser.username || HIKARU_INITIAL_OWNER.linkedProviderUsername,
     is_active: true
   })
 
-  // Sync global owner role in config and commentum_users
-  await syncCommentumRole(supabase, 'owner', resolvedLinkedId)
+  // Sync strictly provider-qualified global owner role in config and commentum_users
+  await syncCommentumRole(supabase, 'owner', verifiedProvider, verifiedId)
 
   await writeOwnershipAuditLog(supabase, {
     event_type: 'owner_initialized',
-    actor_id: resolvedLinkedId,
+    actor_id: `${verifiedProvider}:${verifiedId}`,
     actor_role: 'owner',
     target_id: String(masterUser.id),
     target_role: 'owner',
     new_role: 'owner',
-    reason: 'Initial global owner setup',
+    reason: 'Authenticated initial global owner setup',
     metadata: {
       username: masterUser.username,
       linked_client_type: masterUser.linked_client_type,
       linked_user_id: masterUser.linked_user_id,
+      linked_username: masterUser.linked_username,
     }
   })
 
@@ -400,10 +473,11 @@ async function handleAuthSetup(supabase: any, req: Request, getEnv: (k: string) 
 
 /**
  * Authenticated, audited Global Owner Recovery endpoint.
- * Requires BOTH:
- *  1) A valid server-side recovery secret (OWNER_RECOVERY_SECRET, ADMIN_SECRET, or SUPABASE_SERVICE_ROLE_KEY)
- *  2) A live-verified OAuth token belonging to an existing registered global owner or Hikaru's protected owner identity
- * Prevents unauthenticated resets and prevents silent ownership transfer to unauthorized accounts.
+ * Requires ALL of:
+ *  1) Dedicated OWNER_RECOVERY_SECRET configured on server (fails closed if unset; NEVER falls back to ADMIN_SECRET or SUPABASE_SERVICE_ROLE_KEY)
+ *  2) Matching recovery key supplied via body.recovery_key or x-recovery-key header (NEVER x-admin-key)
+ *  3) Live-verified OAuth token proving ownership of the protected global owner identity (anilist:7681631)
+ * Prevents unauthenticated resets, secret fallback abuse, and ownership transfer to unauthorized providers/IDs.
  */
 async function handleOwnerRecovery(
   supabase: any,
@@ -413,25 +487,26 @@ async function handleOwnerRecovery(
 ) {
   const body = await req.json().catch(() => ({}))
 
-  // Factor 1: Strong server-side recovery secret
-  const recoverySecrets = [
-    getEnv('OWNER_RECOVERY_SECRET'),
-    getEnv('ADMIN_SECRET'),
-    getEnv('SUPABASE_SERVICE_ROLE_KEY'),
-  ].filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-
-  const headerSecret = req.headers.get('x-recovery-key') || req.headers.get('x-admin-key')
-  const suppliedSecret = (typeof body.recovery_key === 'string' && body.recovery_key.trim())
-    ? body.recovery_key.trim()
-    : (headerSecret && headerSecret.trim() ? headerSecret.trim() : null)
-
-  const hasValidSecret = !!suppliedSecret && recoverySecrets.some((s) => constantTimeEqual(suppliedSecret, s.trim()))
-  if (!hasValidSecret) {
+  // Factor 1: Dedicated OWNER_RECOVERY_SECRET only (fail closed if unset; no ADMIN_SECRET or service-role fallback)
+  const dedicatedRecoverySecret = getEnv('OWNER_RECOVERY_SECRET')?.trim() || ''
+  if (!dedicatedRecoverySecret) {
     await writeOwnershipAuditLog(supabase, {
       event_type: 'owner_recovery_denied',
-      reason: 'Invalid or missing recovery secret',
+      reason: 'OWNER_RECOVERY_SECRET is not configured',
     })
-    return jsonResponse({ error: 'Valid recovery secret is required' }, 401)
+    return jsonResponse({ error: 'Owner recovery is disabled because OWNER_RECOVERY_SECRET is not configured' }, 503)
+  }
+
+  const headerSecret = req.headers.get('x-recovery-key')?.trim() || ''
+  const bodySecret = typeof body.recovery_key === 'string' ? body.recovery_key.trim() : ''
+  const suppliedSecret = bodySecret || headerSecret
+
+  if (!suppliedSecret || !constantTimeEqual(suppliedSecret, dedicatedRecoverySecret)) {
+    await writeOwnershipAuditLog(supabase, {
+      event_type: 'owner_recovery_denied',
+      reason: 'Invalid or missing dedicated recovery secret',
+    })
+    return jsonResponse({ error: 'Valid OWNER_RECOVERY_SECRET recovery_key is required' }, 401)
   }
 
   // Factor 2: Live-verified OAuth provider identity
@@ -450,29 +525,49 @@ async function handleOwnerRecovery(
     return jsonResponse({ error: 'Invalid or expired provider OAuth token' }, 401)
   }
 
-  const users = await getDashboardUsers(supabase)
-  const verifiedId = verifiedUser.provider_user_id
-  const verifiedProvider = normalizeClientType(verifiedUser.provider)
+  const verifiedId = String(verifiedUser.provider_user_id || '').trim()
+  const verifiedProvider = normalizeProvider(verifiedUser.provider)
 
-  const existingOwnerAccount = users.find((u) =>
-    u.role === 'owner' &&
-    String(u.linked_user_id || '').trim() === verifiedId &&
-    (!u.linked_client_type || normalizeClientType(u.linked_client_type) === verifiedProvider)
-  )
+  // Reject any attempt to supply a mismatched client-side linked provider or user ID
+  if (body.linked_client_type !== undefined && String(body.linked_client_type).trim() !== '') {
+    if (normalizeProvider(body.linked_client_type) !== verifiedProvider) {
+      await writeOwnershipAuditLog(supabase, {
+        event_type: 'owner_recovery_denied',
+        actor_id: verifiedId,
+        reason: 'Client-supplied linked_client_type did not match verified OAuth provider',
+        metadata: { verified_provider: verifiedProvider },
+      })
+      return jsonResponse({ error: 'Supplied linked_client_type does not match verified OAuth provider' }, 403)
+    }
+  }
+  if (body.linked_user_id !== undefined && String(body.linked_user_id).trim() !== '') {
+    if (String(body.linked_user_id).trim() !== verifiedId) {
+      await writeOwnershipAuditLog(supabase, {
+        event_type: 'owner_recovery_denied',
+        actor_id: verifiedId,
+        reason: 'Client-supplied linked_user_id did not match verified OAuth identity',
+        metadata: { verified_provider: verifiedProvider },
+      })
+      return jsonResponse({ error: 'Supplied linked_user_id does not match verified OAuth identity' }, 403)
+    }
+  }
 
-  const isBootstrapOwner =
-    isProtectedOwnerId(verifiedId) &&
-    verifiedProvider === HIKARU_INITIAL_OWNER.linkedProvider
-
-  if (!existingOwnerAccount && !isBootstrapOwner) {
+  // Strictly bind recovery to the protected global owner identity (anilist:7681631)
+  if (!isProtectedOwner(verifiedProvider, verifiedId)) {
     await writeOwnershipAuditLog(supabase, {
       event_type: 'owner_recovery_denied',
       actor_id: verifiedId,
-      reason: 'Verified OAuth identity does not match any registered global owner',
+      reason: 'Verified OAuth identity is not the protected global owner',
       metadata: { provider: verifiedProvider },
     })
-    return jsonResponse({ error: 'Verified OAuth identity is not authorized as a global owner' }, 403)
+    return jsonResponse({ error: 'Verified OAuth identity is not authorized as the protected global owner' }, 403)
   }
+
+  const users = await getDashboardUsers(supabase)
+  const existingOwnerAccount = users.find((u) =>
+    u.role === 'owner' &&
+    isSameProviderIdentity(u.linked_client_type, u.linked_user_id, verifiedProvider, verifiedId)
+  )
 
   const newPassword = body.new_password
   if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 8) {
@@ -524,12 +619,12 @@ async function handleOwnerRecovery(
     }
   }
 
-  await syncCommentumRole(supabase, 'owner', verifiedId)
+  await syncCommentumRole(supabase, 'owner', verifiedProvider, verifiedId)
   const freshToken = await createSession(supabase, recoveredUser)
 
   await writeOwnershipAuditLog(supabase, {
     event_type: 'owner_recovery_completed',
-    actor_id: verifiedId,
+    actor_id: `${verifiedProvider}:${verifiedId}`,
     actor_role: 'owner',
     target_id: String(recoveredUser.id),
     target_role: 'owner',
@@ -753,6 +848,12 @@ async function handleCreateStaff(
     return jsonResponse({ error: 'Username is already taken' }, 400)
   }
 
+  const normalizedLinkedProvider = linked_client_type ? normalizeProvider(linked_client_type) : ''
+  const trimmedLinkedUserId = linked_user_id ? String(linked_user_id).trim() : ''
+  if (trimmedLinkedUserId && !normalizedLinkedProvider) {
+    return jsonResponse({ error: 'Valid linked_client_type (anilist, mal, or simkl) is required when linked_user_id is provided' }, 400)
+  }
+
   const { hash, salt } = await hashPassword(password)
   const newUser = await saveDashboardUser(supabase, {
     username: String(username).trim(),
@@ -761,14 +862,14 @@ async function handleCreateStaff(
     role: normalizedRole,
     display_name: (display_name || username).trim(),
     avatar_url: avatar_url || undefined,
-    linked_client_type: linked_client_type ? normalizeClientType(linked_client_type) : undefined,
-    linked_user_id: linked_user_id ? String(linked_user_id).trim() : undefined,
+    linked_client_type: normalizedLinkedProvider || undefined,
+    linked_user_id: trimmedLinkedUserId || undefined,
     linked_username: linked_username ? String(linked_username).trim() : undefined,
     is_active: true
   })
 
-  if (linked_user_id) {
-    await syncCommentumRole(supabase, normalizedRole, String(linked_user_id).trim())
+  if (trimmedLinkedUserId && normalizedLinkedProvider) {
+    await syncCommentumRole(supabase, normalizedRole, normalizedLinkedProvider, trimmedLinkedUserId)
   }
 
   await writeOwnershipAuditLog(supabase, {
@@ -813,7 +914,16 @@ async function handleUpdateStaff(
 
   if (body.display_name !== undefined) updatePayload.display_name = body.display_name
   if (body.avatar_url !== undefined) updatePayload.avatar_url = body.avatar_url
-  if (body.linked_client_type !== undefined) updatePayload.linked_client_type = body.linked_client_type ? normalizeClientType(body.linked_client_type) : undefined
+  if (body.linked_client_type !== undefined) {
+    const nextProvider = body.linked_client_type ? normalizeProvider(body.linked_client_type) : ''
+    if (body.linked_client_type && !nextProvider) {
+      return jsonResponse({ error: 'Invalid linked_client_type (must be anilist, mal, or simkl)' }, 400)
+    }
+    if (target.role === 'owner' && isProtectedOwner(target.linked_client_type, target.linked_user_id) && nextProvider !== normalizeProvider(target.linked_client_type)) {
+      return jsonResponse({ error: 'Cannot change or unlink a protected Global Owner provider' }, 403)
+    }
+    updatePayload.linked_client_type = nextProvider || undefined
+  }
   if (body.linked_username !== undefined) updatePayload.linked_username = body.linked_username
 
   let shouldRevokeSessions = false
@@ -857,7 +967,7 @@ async function handleUpdateStaff(
       if (activeOwners.length <= 1) {
         return jsonResponse({ error: 'Cannot demote the last active Global Owner' }, 400)
       }
-      if (isProtectedOwnerId(target.linked_user_id)) {
+      if (isProtectedOwner(target.linked_client_type, target.linked_user_id)) {
         return jsonResponse({ error: 'Protected Global Owner account cannot be demoted through staff management' }, 403)
       }
     }
@@ -868,10 +978,16 @@ async function handleUpdateStaff(
 
   if (body.linked_user_id !== undefined) {
     const nextLinkedId = body.linked_user_id ? String(body.linked_user_id).trim() : undefined
-    if (target.role === 'owner' && isProtectedOwnerId(target.linked_user_id) && nextLinkedId !== target.linked_user_id) {
+    if (target.role === 'owner' && isProtectedOwner(target.linked_client_type, target.linked_user_id) && nextLinkedId !== target.linked_user_id) {
       return jsonResponse({ error: 'Cannot unlink or reassign a protected Global Owner provider ID' }, 403)
     }
     updatePayload.linked_user_id = nextLinkedId
+  }
+
+  const effectiveLinkedProvider = updatePayload.linked_client_type !== undefined ? updatePayload.linked_client_type : target.linked_client_type
+  const effectiveLinkedId = updatePayload.linked_user_id !== undefined ? updatePayload.linked_user_id : target.linked_user_id
+  if (effectiveLinkedId && !normalizeProvider(effectiveLinkedProvider)) {
+    return jsonResponse({ error: 'Valid linked_client_type (anilist, mal, or simkl) is required when linked_user_id is set' }, 400)
   }
 
   const updated = await saveDashboardUser(supabase, updatePayload)
@@ -881,13 +997,12 @@ async function handleUpdateStaff(
     await revokeUserSessions(supabase, staffId)
   }
 
-  // Keep Commentum role synchronized
-  const effectiveLinkedId = updatePayload.linked_user_id !== undefined ? updatePayload.linked_user_id : target.linked_user_id
+  // Keep provider-scoped Commentum role synchronized
   const effectiveRole = updatePayload.role || target.role
-  if (updatePayload.is_active === false && effectiveLinkedId) {
-    await syncCommentumRole(supabase, effectiveRole, String(effectiveLinkedId), true)
-  } else if (effectiveLinkedId && (updatePayload.role !== undefined || updatePayload.linked_user_id !== undefined || updatePayload.is_active === true)) {
-    await syncCommentumRole(supabase, effectiveRole, String(effectiveLinkedId))
+  if (updatePayload.is_active === false && effectiveLinkedId && effectiveLinkedProvider) {
+    await syncCommentumRole(supabase, effectiveRole, effectiveLinkedProvider, String(effectiveLinkedId), true)
+  } else if (effectiveLinkedId && effectiveLinkedProvider && (updatePayload.role !== undefined || updatePayload.linked_user_id !== undefined || updatePayload.linked_client_type !== undefined || updatePayload.is_active === true)) {
+    await syncCommentumRole(supabase, effectiveRole, effectiveLinkedProvider, String(effectiveLinkedId))
   }
 
   await writeOwnershipAuditLog(supabase, {
@@ -928,7 +1043,7 @@ async function handleDeleteStaff(
 
   if (target.role === 'owner') {
     const activeOwnerCount = users.filter(u => u.role === 'owner' && u.is_active !== false).length
-    if (activeOwnerCount <= 1 || isProtectedOwnerId(target.linked_user_id)) {
+    if (activeOwnerCount <= 1 || isProtectedOwner(target.linked_client_type, target.linked_user_id)) {
       return jsonResponse({ error: 'Cannot delete the protected or last active Global Owner' }, 400)
     }
   }
@@ -936,8 +1051,8 @@ async function handleDeleteStaff(
   // Immediately revoke all active sessions for deleted staff member
   await revokeUserSessions(supabase, staffId)
 
-  if (target.linked_user_id) {
-    await syncCommentumRole(supabase, target.role, target.linked_user_id, true)
+  if (target.linked_user_id && target.linked_client_type) {
+    await syncCommentumRole(supabase, target.role, target.linked_client_type, target.linked_user_id, true)
   }
 
   await deleteDashboardUser(supabase, staffId)
@@ -1057,7 +1172,7 @@ async function verifyAdmin(
     }
 
     const userId = verifiedUser.provider_user_id
-    const role = await getUserRole(supabase, userId)
+    const role = await getUserRole(supabase, verifiedUser.provider, userId)
     if (!['owner', 'app_owner', 'super_admin', 'admin', 'moderator'].includes(role)) {
       return { valid: false, error: 'Admin or Staff access required' }
     }

@@ -30,7 +30,7 @@ export async function handleWarnCommand(supabase: any, moderatorId: string, mode
 
     // Check permissions (can't moderate users with equal or higher role)
     for (const user of targetUsers) {
-      const effectiveRole = await resolveEffectiveTargetRole(supabase, targetUserId, user.commentum_user_role)
+      const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, targetUserId, user.commentum_user_role)
       if (!canModerate(userRole, effectiveRole)) {
         return createErrorResponse('Cannot moderate user with equal or higher role.')
       }
@@ -176,7 +176,7 @@ export async function handleUnwarnCommand(supabase: any, moderatorId: string, mo
 
     // Check permissions
     for (const user of targetUsers) {
-      const effectiveRole = await resolveEffectiveTargetRole(supabase, targetUserId, user.commentum_user_role)
+      const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, targetUserId, user.commentum_user_role)
       if (!canModerate(userRole, effectiveRole)) {
         return createErrorResponse('Cannot moderate user with equal or higher role.')
       }
@@ -286,7 +286,7 @@ export async function handleMuteCommand(supabase: any, moderatorId: string, mode
 
     // Check permissions across all platforms
     for (const user of targetUsers) {
-      const effectiveRole = await resolveEffectiveTargetRole(supabase, targetUserId, user.commentum_user_role)
+      const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, targetUserId, user.commentum_user_role)
       if (!canModerate(userRole, effectiveRole)) {
         return createErrorResponse('Cannot moderate user with equal or higher role.')
       }
@@ -1098,7 +1098,7 @@ export async function handleBanCommand(supabase: any, moderatorId: string, moder
 
     // Check permissions across all platforms
     for (const user of targetUsers) {
-      const effectiveRole = await resolveEffectiveTargetRole(supabase, targetUserId, user.commentum_user_role)
+      const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, targetUserId, user.commentum_user_role)
       if (!canModerate(userRole, effectiveRole)) {
         return createErrorResponse('Cannot ban user with equal or higher role.')
       }
@@ -1271,7 +1271,7 @@ export async function handleShadowbanCommand(supabase: any, moderatorId: string,
 
     // Check permissions across all platforms
     for (const user of targetUsers) {
-      const effectiveRole = await resolveEffectiveTargetRole(supabase, targetUserId, user.commentum_user_role)
+      const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, targetUserId, user.commentum_user_role)
       if (!canModerate(userRole, effectiveRole)) {
         return createErrorResponse('Cannot shadowban user with equal or higher role.')
       }

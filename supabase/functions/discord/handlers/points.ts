@@ -127,7 +127,7 @@ async function giveOrDeduct(
     const t = await resolveTarget(supabase, String(userId), platform)
     if ('error' in t) return createErrorResponse(t.error)
 
-    const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, t.userId, t.role)
+    const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, t.clientType, t.userId, t.role)
     if (kind === 'deduct' && !canModerate(userRole, effectiveTargetRole)) {
       return createErrorResponse('Cannot deduct points from a user with equal or higher role.')
     }

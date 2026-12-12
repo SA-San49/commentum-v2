@@ -4,12 +4,26 @@ import {
   canAssignRole,
   getUserRole,
   resolveEffectiveTargetRole,
-  isProtectedOwnerId,
+  isProtectedOwner,
+  isProtectedOwnerIdentity,
   isGlobalOwner,
+  isSameProviderIdentity,
+  normalizeProvider,
+  formatProviderIdentity,
+  parseProviderIdentity,
   extractAuthToken,
   constantTimeEqual,
   highestRole,
 } from '../shared/auth.ts'
+import { isUserInRole, getUserRoleFromConfig, forceRefreshCache } from '../shared/configCache.ts'
+import { syncCommentumRole } from '../announcements/staffAuth.ts'
+import {
+  sanitizePublicUserPointsData,
+  APPROVED_PUBLIC_USER_POINTS_COLUMNS,
+  PRIVATE_USER_POINTS_BREAKDOWN_FIELDS,
+  PRIVATE_USER_POINTS_STATS_FIELDS,
+  PRIVATE_USER_POINTS_TOP_LEVEL_FIELDS,
+} from '../points/privacy.ts'
 import { normalizeClientType } from '../shared/clientAuth.ts'
 import {
   HIKARU_INITIAL_OWNER,
@@ -60,6 +74,35 @@ async function listRepoDir(relPath: string): Promise<string[]> {
   return names.sort()
 }
 
+async function runBash(script: string, env: Record<string, string>): Promise<{ code: number; stdout: string; stderr: string }> {
+  if (isDeno) {
+    const cmd = new (globalThis as any).Deno.Command('bash', {
+      args: ['-c', script],
+      env,
+      stdout: 'piped',
+      stderr: 'piped',
+    })
+    const out = await cmd.output()
+    const dec = new TextDecoder()
+    return {
+      code: out.code,
+      stdout: dec.decode(out.stdout),
+      stderr: dec.decode(out.stderr),
+    }
+  }
+  const cpMod = 'node:' + 'child_process'
+  const cp = await import(cpMod)
+  const res = cp.spawnSync('bash', ['-c', script], {
+    env: { ...process.env, ...env },
+    encoding: 'utf8',
+  })
+  return {
+    code: res.status ?? 1,
+    stdout: res.stdout || '',
+    stderr: res.stderr || '',
+  }
+}
+
 // =====================================================================
 // Realistic in-memory PostgREST / Supabase fake for end-to-end tests
 // =====================================================================
@@ -73,7 +116,7 @@ function createMockSupabase(initialTables: Record<string, Row[]> = {}) {
     dashboard_users: [],
     dashboard_sessions: [],
     config: [
-      { key: 'owner_users', value: JSON.stringify(['7681631']) },
+      { key: 'owner_users', value: JSON.stringify(['anilist:7681631']) },
       { key: 'app_owner_users', value: JSON.stringify([]) },
       { key: 'super_admin_users', value: JSON.stringify([]) },
       { key: 'admin_users', value: JSON.stringify([]) },
@@ -330,8 +373,12 @@ function createMockSupabase(initialTables: Record<string, Row[]> = {}) {
   }
 }
 
-const TEST_TOKENS: Record<string, { provider: 'anilist'; provider_user_id: string; username: string; avatar_url?: string }> = {
+const TEST_TOKENS: Record<string, { provider: 'anilist' | 'mal' | 'simkl'; provider_user_id: string; username: string; avatar_url?: string }> = {
   'anilist:owner-token': { provider: 'anilist', provider_user_id: '7681631', username: 'San121w', avatar_url: undefined },
+  'mal:mal-owner-collision-token': { provider: 'mal', provider_user_id: '7681631', username: 'MalSameNumericId', avatar_url: undefined },
+  'simkl:simkl-owner-collision-token': { provider: 'simkl', provider_user_id: '7681631', username: 'SimklSameNumericId', avatar_url: undefined },
+  'mal:mal-mod-token': { provider: 'mal', provider_user_id: '55555', username: 'MalAdmin55555', avatar_url: undefined },
+  'anilist:anilist-55555-token': { provider: 'anilist', provider_user_id: '55555', username: 'AnilistUser55555', avatar_url: undefined },
   'anilist:user1-token': { provider: 'anilist', provider_user_id: '11111', username: 'AliceAnime', avatar_url: undefined },
   'anilist:user2-token': { provider: 'anilist', provider_user_id: '22222', username: 'BobManga', avatar_url: undefined },
   'anilist:superadmin-token': { provider: 'anilist', provider_user_id: '33333', username: 'SuperMod', avatar_url: undefined },
@@ -342,16 +389,20 @@ const mockVerifyToken = async (clientType: string, token: string) => {
   return TEST_TOKENS[key] || null
 }
 
+// Synthetic test-only placeholder secrets (never real credentials)
 const TEST_ENV: Record<string, string> = {
-  OWNER_RECOVERY_SECRET: 'hikaru-test-recovery-secret-987654321',
-  ADMIN_SECRET: 'hikaru-test-admin-secret-123456789',
+  DASHBOARD_SETUP_SECRET: 'test-placeholder-setup-key-only',
+  OWNER_RECOVERY_SECRET: 'test-placeholder-recovery-key-only',
+  ADMIN_SECRET: 'test-placeholder-admin-key-only',
+  SUPABASE_SERVICE_ROLE_KEY: 'test-placeholder-service-role-key-only',
 }
 
-function makeDeps(supabase: any) {
+function makeDeps(supabase: any, envOverride?: Record<string, string | undefined>) {
+  const envMap: Record<string, string | undefined> = envOverride ?? TEST_ENV
   return {
     supabase,
     verifyClientToken: mockVerifyToken,
-    getEnv: (k: string) => TEST_ENV[k],
+    getEnv: (k: string) => envMap[k],
     sendDiscord: async () => {},
     broadcastFcm: async () => ({}),
   }
@@ -702,13 +753,19 @@ registerTest('ownership: role hierarchy separates global owner from app_owner/su
   // Nobody can promote via ordinary role assignment directly to global owner
   assertEquals(canAssignRole('owner', 'super_admin', 'owner').allowed, false)
 
-  // Protected initial owner ID 7681631 always resolves to 'owner' even if DB row is stale
-  assertEquals(isProtectedOwnerId('7681631'), true)
-  assertEquals(isProtectedOwnerId('11111'), false)
+  // Protected initial owner is strictly bound to anilist:7681631 (never bare numeric ID or other providers)
+  assertEquals(isProtectedOwner('anilist', '7681631'), true)
+  assertEquals(isProtectedOwner('mal', '7681631'), false)
+  assertEquals(isProtectedOwner('myanimelist', '7681631'), false)
+  assertEquals(isProtectedOwner('simkl', '7681631'), false)
+  assertEquals(isProtectedOwner('anilist', '11111'), false)
+  assertEquals(isProtectedOwner('', '7681631'), false)
   const sb = createMockSupabase()
-  assertEquals(await resolveEffectiveTargetRole(sb, '7681631', 'user'), 'owner')
+  assertEquals(await resolveEffectiveTargetRole(sb, 'anilist', '7681631', 'user'), 'owner')
+  assertEquals(await resolveEffectiveTargetRole(sb, 'mal', '7681631', 'user'), 'user')
   assertEquals(highestRole('app_owner', 'owner'), 'owner')
-  assertEquals(await getUserRole(sb, '7681631'), 'owner')
+  assertEquals(await getUserRole(sb, 'anilist', '7681631'), 'owner')
+  assertEquals(await getUserRole(sb, 'mal', '7681631'), 'user')
 })
 
 registerTest('ownership: initial owner setup, staff management, escalation blocking, session revocation, & last-owner guard', async () => {
@@ -719,19 +776,27 @@ registerTest('ownership: initial owner setup, staff management, escalation block
   const shortPw = await handleAnnouncementsRequest(
     new Request(`${BASE}/auth/setup`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-admin-key': TEST_ENV.ADMIN_SECRET },
-      body: JSON.stringify({ password: 'short' }),
+      headers: {
+        'Content-Type': 'application/json',
+        'x-setup-key': TEST_ENV.DASHBOARD_SETUP_SECRET,
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({ client_type: 'anilist', password: 'short' }),
     }),
     deps
   )
   assertEquals(shortPw.status, 400)
 
-  // 2. Setup defaults cleanly to initial global owner hikaru / Hikaru / anilist:7681631 / San121w
+  // 2. Setup derives initial global owner strictly from verified OAuth (anilist:7681631 / San121w)
   const setupRes = await handleAnnouncementsRequest(
     new Request(`${BASE}/auth/setup`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-admin-key': TEST_ENV.ADMIN_SECRET },
-      body: JSON.stringify({ password: 'OwnerPassword#2026' }),
+      headers: {
+        'Content-Type': 'application/json',
+        'x-setup-key': TEST_ENV.DASHBOARD_SETUP_SECRET,
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({ client_type: 'anilist', password: 'OwnerPassword#2026' }),
     }),
     deps
   )
@@ -918,12 +983,16 @@ registerTest('owner-recovery: enforces two-factor proof (secret + verified owner
   const sb = createMockSupabase()
   const deps = makeDeps(sb)
 
-  // First bootstrap owner account
+  // First bootstrap owner account using dedicated setup secret + verified owner OAuth
   const setupRes = await handleAnnouncementsRequest(
     new Request(`${BASE}/auth/setup`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-admin-key': TEST_ENV.ADMIN_SECRET },
-      body: JSON.stringify({ password: 'OldOwnerPassword#1' }),
+      headers: {
+        'Content-Type': 'application/json',
+        'x-setup-key': TEST_ENV.DASHBOARD_SETUP_SECRET,
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({ client_type: 'anilist', password: 'OldOwnerPassword#1' }),
     }),
     deps
   )
@@ -1085,4 +1154,651 @@ registerTest('migrations & workflow: zero duplicate prefixes, SQL hardening & de
   assert(wf.includes('EXPECTED_REF="zlozrvndksllbijznuho"'), 'Target project ref must be locked to zlozrvndksllbijznuho')
   assert(wf.includes('permissions:'), 'hikaru-deploy.yml must declare explicit permissions')
   assert(wf.includes('concurrency:'), 'hikaru-deploy.yml must declare concurrency')
+})
+
+
+// =====================================================================
+// 5. REGRESSION TESTS — BLOCKER 1: user_points PRIVACY & SQL GRANTS
+// =====================================================================
+
+registerTest('blocker-1 privacy: sanitizePublicUserPointsData strips all private penalty/moderation/spend fields while keeping public fields', () => {
+  const fullPayload = {
+    points: 1200,
+    real_points: 1150,
+    points_spent: 250,
+    points_bonus: 100,
+    adjustments: -50,
+    is_infinite: false,
+    display_points: '1200',
+    tier: 'active',
+    streak: 12,
+    longest_streak: 25,
+    role: 'user',
+    role_bonus: 0,
+    rank: 7,
+    next_tier_at: 1500,
+    points_to_next_tier: 300,
+    breakdown: {
+      from_comments: 800,
+      from_upvotes_received: 400,
+      from_downvotes_received: -45,
+      from_votes_cast: 120,
+      from_pinned: 50,
+      from_streak_bonus: 30,
+      from_role_bonus: 0,
+      from_ads: 100,
+      penalty_warnings: -40,
+      penalty_mod_deletes: -25,
+      penalty_ban: -100,
+      points_spent: -250,
+      adjustments: -50,
+    },
+    stats: {
+      comment_count: 160,
+      top_level_comments: 90,
+      replies: 70,
+      upvotes_from_others: 80,
+      downvotes_from_others: 15,
+      vote_count: 120,
+      pinned_count: 2,
+      warnings: 40,
+    },
+  }
+
+  const sanitized = sanitizePublicUserPointsData(fullPayload)
+
+  // Approved public fields remain intact
+  assertEquals(sanitized.points, 1200)
+  assertEquals(sanitized.real_points, 1150)
+  assertEquals(sanitized.tier, 'active')
+  assertEquals(sanitized.streak, 12)
+  assertEquals(sanitized.longest_streak, 25)
+  assertEquals(sanitized.rank, 7)
+  assertEquals(sanitized.breakdown.from_comments, 800)
+  assertEquals(sanitized.breakdown.from_upvotes_received, 400)
+  assertEquals(sanitized.stats.comment_count, 160)
+  assertEquals(sanitized.stats.upvotes_from_others, 80)
+
+  // Every private top-level, breakdown, and stats field MUST be absent
+  for (const key of PRIVATE_USER_POINTS_TOP_LEVEL_FIELDS) {
+    assert(!(key in sanitized), `Private top-level field leaked: ${key}`)
+  }
+  for (const key of PRIVATE_USER_POINTS_BREAKDOWN_FIELDS) {
+    assert(!(key in sanitized.breakdown), `Private breakdown field leaked: ${key}`)
+  }
+  for (const key of PRIVATE_USER_POINTS_STATS_FIELDS) {
+    assert(!(key in sanitized.stats), `Private stats field leaked: ${key}`)
+  }
+})
+
+registerTest('blocker-1 SQL grants & views: user_points restricts anon/authenticated to approved columns only and revokes private RPCs/views', async () => {
+  const sql053 = await readRepoFile('supabase/migrations/053_hikaru_rls_and_security_hardening.sql')
+
+  // 1. Broad table-level privileges on user_points MUST be revoked BEFORE column-level GRANT SELECT
+  const revokeIdx = sql053.indexOf('REVOKE ALL ON public.user_points FROM PUBLIC, anon, authenticated;')
+  assert(revokeIdx !== -1, 'Must revoke broad table-level privileges on public.user_points')
+
+  const grantMatch = sql053.match(/GRANT SELECT\s*\(([^)]+)\)\s*ON public\.user_points TO anon, authenticated;/i)
+  assert(grantMatch !== null, 'Must grant column-level SELECT on public.user_points to anon, authenticated')
+  assert(sql053.indexOf(grantMatch[0]) > revokeIdx, 'Column-level GRANT SELECT must come AFTER REVOKE ALL on user_points')
+
+  const grantedColumns = grantMatch[1]
+    .split(',')
+    .map((c) => c.trim())
+    .filter(Boolean)
+  assertEquals(grantedColumns.slice().sort(), [...APPROVED_PUBLIC_USER_POINTS_COLUMNS].sort())
+
+  // Private or non-approved columns must NEVER appear in the public column grant
+  for (const forbidden of ['points_spent', 'points_bonus', 'from_downvotes_received', 'penalty_warnings', 'penalty_mod_deletes', 'penalty_ban']) {
+    assert(!grantedColumns.includes(forbidden), `Forbidden column granted publicly on user_points: ${forbidden}`)
+  }
+
+  // 2. Public view public_user_points uses security_invoker = true and only exposes approved columns
+  assert(sql053.includes('CREATE OR REPLACE VIEW public.public_user_points'), 'Missing public_user_points view')
+  assert(sql053.includes('WITH (security_invoker = true) AS'), 'public_user_points must use security_invoker = true')
+
+  // 3. Alternate exposure paths (get_user_points, get_user_points_base, get_unified_user_record, commentum_user_summary, is_user_in_role) MUST be revoked from PUBLIC/anon/authenticated
+  const requiredRevokes = [
+    'REVOKE ALL ON FUNCTION public.get_user_points(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
+    'GRANT EXECUTE ON FUNCTION public.get_user_points(TEXT, TEXT) TO service_role;',
+    'REVOKE ALL ON FUNCTION public.get_user_points_base(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
+    'GRANT EXECUTE ON FUNCTION public.get_user_points_base(TEXT, TEXT) TO service_role;',
+    'REVOKE ALL ON FUNCTION public.get_unified_user_record(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
+    'GRANT EXECUTE ON FUNCTION public.get_unified_user_record(TEXT, TEXT) TO service_role;',
+    'REVOKE ALL ON FUNCTION public.is_user_in_role(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
+    'REVOKE ALL ON public.commentum_user_summary FROM PUBLIC, anon, authenticated;',
+    'ALTER VIEW public.commentum_user_summary SET (security_invoker = true);',
+  ]
+  for (const stmt of requiredRevokes) {
+    assert(sql053.includes(stmt), `Missing required privacy revocation: ${stmt}`)
+  }
+
+  // 4. Privacy-safe get_public_user_points strips all private fields
+  const pubFnStart = sql053.indexOf('CREATE OR REPLACE FUNCTION public.get_public_user_points(')
+  assert(pubFnStart !== -1, 'Missing public.get_public_user_points RPC')
+  const pubFnBody = sql053.slice(pubFnStart, sql053.indexOf('$$;', pubFnStart) + 3)
+  for (const strippedKey of [
+    "'from_downvotes_received'",
+    "'penalty_warnings'",
+    "'penalty_mod_deletes'",
+    "'penalty_ban'",
+    "'adjustments'",
+    "'points_spent'",
+    "'points_bonus'",
+    "'warnings'",
+    "'downvotes_from_others'",
+  ]) {
+    assert(pubFnBody.includes(strippedKey), `get_public_user_points must strip ${strippedKey}`)
+  }
+})
+
+// =====================================================================
+// 6. REGRESSION TESTS — BLOCKER 2: PROVIDER-AWARE OWNER & ROLE RESOLUTION
+// =====================================================================
+
+registerTest('blocker-2 identity: prevents numeric ID collisions across AniList, MAL, and SIMKL', async () => {
+  const sb = createMockSupabase({
+    commentum_users: [
+      { commentum_client_type: 'anilist', commentum_user_id: '7681631', commentum_user_role: 'owner' },
+      { commentum_client_type: 'mal', commentum_user_id: '7681631', commentum_user_role: 'user' },
+      { commentum_client_type: 'simkl', commentum_user_id: '7681631', commentum_user_role: 'user' },
+      { commentum_client_type: 'myanimelist', commentum_user_id: '55555', commentum_user_role: 'admin' },
+      { commentum_client_type: 'anilist', commentum_user_id: '55555', commentum_user_role: 'user' },
+    ],
+    config: [
+      // Even if a legacy bare numeric ID '7681631' or '55555' somehow existed in config,
+      // provider-aware resolution MUST ignore bare IDs and only honor provider-qualified entries.
+      { key: 'owner_users', value: JSON.stringify(['anilist:7681631', '7681631']) },
+      { key: 'app_owner_users', value: JSON.stringify(['simkl:88888']) },
+      { key: 'super_admin_users', value: JSON.stringify([]) },
+      { key: 'admin_users', value: JSON.stringify(['mal:55555', '55555']) },
+      { key: 'moderator_users', value: JSON.stringify(['anilist:44444']) },
+    ],
+  })
+  await forceRefreshCache(sb)
+
+  // Protected owner is strictly anilist:7681631 ONLY
+  assertEquals(isProtectedOwner('anilist', '7681631'), true)
+  assertEquals(isProtectedOwner('AniList', '7681631'), true)
+  assertEquals(isProtectedOwner('mal', '7681631'), false)
+  assertEquals(isProtectedOwner('myanimelist', '7681631'), false)
+  assertEquals(isProtectedOwner('simkl', '7681631'), false)
+  assertEquals(isProtectedOwner('other', '7681631'), false)
+  assertEquals(isProtectedOwner(undefined, '7681631'), false)
+  assertEquals(isProtectedOwnerIdentity('anilist:7681631'), true)
+  assertEquals(isProtectedOwnerIdentity('mal:7681631'), false)
+  assertEquals(isProtectedOwnerIdentity('7681631'), false)
+
+  // Provider-aware getUserRole
+  assertEquals(await getUserRole(sb, 'anilist', '7681631'), 'owner')
+  assertEquals(await getUserRole(sb, 'mal', '7681631'), 'user')
+  assertEquals(await getUserRole(sb, 'myanimelist', '7681631'), 'user')
+  assertEquals(await getUserRole(sb, 'simkl', '7681631'), 'user')
+  assertEquals(await getUserRole(sb, '', '7681631'), 'user')
+  assertEquals(await getUserRole(sb, 'evil_provider', '7681631'), 'user')
+
+  // myanimelist normalizes cleanly to mal without leaking to anilist or simkl
+  assertEquals(await getUserRole(sb, 'mal', '55555'), 'admin')
+  assertEquals(await getUserRole(sb, 'myanimelist', '55555'), 'admin')
+  assertEquals(await getUserRole(sb, 'anilist', '55555'), 'user')
+  assertEquals(await getUserRole(sb, 'simkl', '55555'), 'user')
+
+  // simkl:88888 is app_owner ONLY on simkl
+  assertEquals(await getUserRole(sb, 'simkl', '88888'), 'app_owner')
+  assertEquals(await getUserRole(sb, 'anilist', '88888'), 'user')
+  assertEquals(await getUserRole(sb, 'mal', '88888'), 'user')
+
+  // configCache helpers are strictly provider-aware
+  assertEquals(await isUserInRole(sb, 'anilist', '7681631', 'owner_users'), true)
+  assertEquals(await isUserInRole(sb, 'mal', '7681631', 'owner_users'), false)
+  assertEquals(await getUserRoleFromConfig(sb, 'mal', '55555'), 'admin')
+  assertEquals(await getUserRoleFromConfig(sb, 'anilist', '55555'), 'user')
+
+  // resolveEffectiveTargetRole protects anilist:7681631 even with stale rowRole='user',
+  // while mal:7681631 remains 'user' and CAN be moderated by staff
+  assertEquals(await resolveEffectiveTargetRole(sb, 'anilist', '7681631', 'user'), 'owner')
+  assertEquals(canModerate('super_admin', await resolveEffectiveTargetRole(sb, 'anilist', '7681631', 'user')), false)
+  assertEquals(await resolveEffectiveTargetRole(sb, 'mal', '7681631', 'user'), 'user')
+  assertEquals(canModerate('moderator', await resolveEffectiveTargetRole(sb, 'mal', '7681631', 'user')), true)
+
+  // Announcements OAuth admin access rejects mal:7681631 and simkl:7681631 while allowing anilist:7681631
+  const deps = makeDeps(sb)
+  for (const [provider, tok] of [['mal', 'mal-owner-collision-token'], ['simkl', 'simkl-owner-collision-token']] as const) {
+    const res = await handleAnnouncementsRequest(
+      new Request(`${BASE}/announcements`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-client-type': provider,
+          Authorization: `Bearer ${tok}`,
+        },
+        body: JSON.stringify({ title: 'Spoofed', short_description: 'Should fail', app_id: 'hikaru' }),
+      }),
+      deps
+    )
+    assert(res.status === 401 || res.status === 403, `${provider}:7681631 must NOT inherit anilist:7681631 owner privileges (got ${res.status})`)
+    const errBody = await res.json()
+    assertEquals(errBody.error, 'Admin or Staff access required')
+  }
+
+  const okOwnerPost = await handleAnnouncementsRequest(
+    new Request(`${BASE}/announcements`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-client-type': 'anilist',
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({ title: 'Legit Owner Post', short_description: 'Works', full_content: 'Full content', app_id: 'hikaru' }),
+    }),
+    deps
+  )
+  assertEquals(okOwnerPost.status, 201)
+
+  // syncCommentumRole updates ONLY the target provider and writes provider-qualified config entries
+  await syncCommentumRole(sb, 'moderator', 'mal', '99900')
+  const modCfg = JSON.parse(sb.tables.config.find((c: any) => c.key === 'moderator_users').value)
+  assert(modCfg.includes('mal:99900'), 'syncCommentumRole must store provider-qualified mal:99900')
+  assert(!modCfg.includes('99900'), 'syncCommentumRole must never store bare numeric ID')
+
+  // Helper sanity checks
+  assertEquals(normalizeProvider('MyAnimeList'), 'mal')
+  assertEquals(normalizeProvider('unknown'), '')
+  assertEquals(formatProviderIdentity('mal', '123'), 'mal:123')
+  assertEquals(formatProviderIdentity('unknown', '123'), null)
+  assertEquals(parseProviderIdentity('7681631'), null)
+  assertEquals(parseProviderIdentity('anilist:7681631')?.key, 'anilist:7681631')
+  assertEquals(isSameProviderIdentity('mal', '55', 'myanimelist', '55'), true)
+  assertEquals(isSameProviderIdentity('mal', '55', 'anilist', '55'), false)
+})
+
+// =====================================================================
+// 7. REGRESSION TESTS — BLOCKER 3: SETUP & RECOVERY HARDENING
+// =====================================================================
+
+registerTest('blocker-3 setup: fails closed when DASHBOARD_SETUP_SECRET is unset and rejects ADMIN_SECRET / SERVICE_ROLE / wrong provider / spoofed linked_user_id', async () => {
+  // 1. Missing DASHBOARD_SETUP_SECRET -> 503 fail-closed even if ADMIN_SECRET & SERVICE_ROLE_KEY are set and supplied
+  const sbUnset = createMockSupabase()
+  const depsUnset = makeDeps(sbUnset, {
+    ADMIN_SECRET: TEST_ENV.ADMIN_SECRET,
+    SUPABASE_SERVICE_ROLE_KEY: TEST_ENV.SUPABASE_SERVICE_ROLE_KEY,
+  })
+  const unsetRes = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/setup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-setup-key': TEST_ENV.ADMIN_SECRET,
+        'x-admin-key': TEST_ENV.ADMIN_SECRET,
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({
+        client_type: 'anilist',
+        setup_key: TEST_ENV.SUPABASE_SERVICE_ROLE_KEY,
+        password: 'ValidPassword#2026',
+      }),
+    }),
+    depsUnset
+  )
+  assertEquals(unsetRes.status, 503, 'Setup must fail closed when DASHBOARD_SETUP_SECRET is not configured')
+  assertEquals(sbUnset.tables.dashboard_users.length, 0)
+
+  const sb = createMockSupabase()
+  const deps = makeDeps(sb)
+
+  // 2. ADMIN_SECRET fallback MUST be rejected (401)
+  const adminFallback = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/setup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-admin-key': TEST_ENV.ADMIN_SECRET,
+        'x-setup-key': TEST_ENV.ADMIN_SECRET,
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({ client_type: 'anilist', password: 'ValidPassword#2026' }),
+    }),
+    deps
+  )
+  assertEquals(adminFallback.status, 401, 'ADMIN_SECRET must NEVER authorize /auth/setup')
+
+  // 3. SUPABASE_SERVICE_ROLE_KEY fallback MUST be rejected (401)
+  const serviceFallback = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/setup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-setup-key': TEST_ENV.SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({ client_type: 'anilist', password: 'ValidPassword#2026' }),
+    }),
+    deps
+  )
+  assertEquals(serviceFallback.status, 401, 'SUPABASE_SERVICE_ROLE_KEY must NEVER authorize /auth/setup')
+
+  // 4. Dedicated setup secret WITHOUT OAuth token MUST be rejected (401)
+  const noOAuth = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/setup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-setup-key': TEST_ENV.DASHBOARD_SETUP_SECRET,
+      },
+      body: JSON.stringify({
+        linked_client_type: 'anilist',
+        linked_user_id: '7681631',
+        password: 'ValidPassword#2026',
+      }),
+    }),
+    deps
+  )
+  assertEquals(noOAuth.status, 401, 'Setup must require live verified OAuth authentication')
+
+  // 5. Dedicated setup secret + wrong provider with same numeric ID (mal:7681631 & simkl:7681631) -> 403
+  for (const [provider, tok] of [['mal', 'mal-owner-collision-token'], ['simkl', 'simkl-owner-collision-token']] as const) {
+    const wrongProv = await handleAnnouncementsRequest(
+      new Request(`${BASE}/auth/setup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-setup-key': TEST_ENV.DASHBOARD_SETUP_SECRET,
+          Authorization: `Bearer ${tok}`,
+        },
+        body: JSON.stringify({ client_type: provider, password: 'ValidPassword#2026' }),
+      }),
+      deps
+    )
+    assertEquals(wrongProv.status, 403, `Setup must reject ${provider}:7681631`)
+  }
+
+  // 6. Dedicated setup secret + non-owner AniList user (anilist:11111) -> 403
+  const wrongUser = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/setup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-setup-key': TEST_ENV.DASHBOARD_SETUP_SECRET,
+        Authorization: 'Bearer user1-token',
+      },
+      body: JSON.stringify({ client_type: 'anilist', password: 'ValidPassword#2026' }),
+    }),
+    deps
+  )
+  assertEquals(wrongUser.status, 403, 'Setup must reject non-owner AniList user')
+
+  // 7. Dedicated setup secret + verified owner OAuth + spoofed client linked_user_id -> 403
+  const spoofLinked = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/setup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-setup-key': TEST_ENV.DASHBOARD_SETUP_SECRET,
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({
+        client_type: 'anilist',
+        linked_user_id: '99999',
+        password: 'ValidPassword#2026',
+      }),
+    }),
+    deps
+  )
+  assertEquals(spoofLinked.status, 403, 'Setup must reject client-supplied linked_user_id mismatching OAuth identity')
+
+  // 8. Legitimate setup with dedicated DASHBOARD_SETUP_SECRET + verified anilist:7681631 OAuth -> 201
+  const okSetup = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/setup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-setup-key': TEST_ENV.DASHBOARD_SETUP_SECRET,
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({ client_type: 'anilist', password: 'ValidPassword#2026' }),
+    }),
+    deps
+  )
+  assertEquals(okSetup.status, 201)
+  const okJson = await okSetup.json()
+  assertEquals(okJson.user.linked_client_type, 'anilist')
+  assertEquals(okJson.user.linked_user_id, '7681631')
+  assertEquals(okJson.user.linked_username, 'San121w')
+})
+
+registerTest('blocker-3 recovery: fails closed when OWNER_RECOVERY_SECRET is unset and rejects ADMIN_SECRET / SERVICE_ROLE / wrong provider / spoofed linked_user_id', async () => {
+  const sb = createMockSupabase()
+  const deps = makeDeps(sb)
+
+  // Bootstrap legitimate owner first
+  const setupRes = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/setup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-setup-key': TEST_ENV.DASHBOARD_SETUP_SECRET,
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({ client_type: 'anilist', password: 'InitialOwnerPassword#1' }),
+    }),
+    deps
+  )
+  assertEquals(setupRes.status, 201)
+
+  // 1. Missing OWNER_RECOVERY_SECRET -> 503 fail-closed even when ADMIN_SECRET & SERVICE_ROLE_KEY are set
+  const depsNoRecoverySecret = makeDeps(sb, {
+    DASHBOARD_SETUP_SECRET: TEST_ENV.DASHBOARD_SETUP_SECRET,
+    ADMIN_SECRET: TEST_ENV.ADMIN_SECRET,
+    SUPABASE_SERVICE_ROLE_KEY: TEST_ENV.SUPABASE_SERVICE_ROLE_KEY,
+  })
+  const unsetRec = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/owner-recovery`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-recovery-key': TEST_ENV.ADMIN_SECRET,
+        'x-admin-key': TEST_ENV.ADMIN_SECRET,
+      },
+      body: JSON.stringify({
+        client_type: 'anilist',
+        access_token: 'owner-token',
+        new_password: 'NewPassword#2026',
+      }),
+    }),
+    depsNoRecoverySecret
+  )
+  assertEquals(unsetRec.status, 503, 'Owner recovery must fail closed when OWNER_RECOVERY_SECRET is unset')
+
+  // 2. ADMIN_SECRET fallback MUST be rejected (401)
+  const adminRec = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/owner-recovery`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-admin-key': TEST_ENV.ADMIN_SECRET,
+        'x-recovery-key': TEST_ENV.ADMIN_SECRET,
+      },
+      body: JSON.stringify({
+        client_type: 'anilist',
+        access_token: 'owner-token',
+        new_password: 'NewPassword#2026',
+      }),
+    }),
+    deps
+  )
+  assertEquals(adminRec.status, 401, 'ADMIN_SECRET must NEVER authorize owner recovery')
+
+  // 3. SUPABASE_SERVICE_ROLE_KEY fallback MUST be rejected (401)
+  const svcRec = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/owner-recovery`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-recovery-key': TEST_ENV.SUPABASE_SERVICE_ROLE_KEY,
+      },
+      body: JSON.stringify({
+        client_type: 'anilist',
+        access_token: 'owner-token',
+        new_password: 'NewPassword#2026',
+      }),
+    }),
+    deps
+  )
+  assertEquals(svcRec.status, 401, 'SUPABASE_SERVICE_ROLE_KEY must NEVER authorize owner recovery')
+
+  // 4. Dedicated OWNER_RECOVERY_SECRET + mal:7681631 / simkl:7681631 -> 403
+  for (const [provider, tok] of [['mal', 'mal-owner-collision-token'], ['simkl', 'simkl-owner-collision-token']] as const) {
+    const wrongProvRec = await handleAnnouncementsRequest(
+      new Request(`${BASE}/auth/owner-recovery`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-recovery-key': TEST_ENV.OWNER_RECOVERY_SECRET,
+        },
+        body: JSON.stringify({
+          client_type: provider,
+          access_token: tok,
+          new_password: 'NewPassword#2026',
+        }),
+      }),
+      deps
+    )
+    assertEquals(wrongProvRec.status, 403, `Owner recovery must reject ${provider}:7681631`)
+  }
+
+  // 5. Dedicated OWNER_RECOVERY_SECRET + verified anilist:7681631 + spoofed linked_user_id -> 403
+  const spoofRec = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/owner-recovery`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-recovery-key': TEST_ENV.OWNER_RECOVERY_SECRET,
+      },
+      body: JSON.stringify({
+        client_type: 'anilist',
+        access_token: 'owner-token',
+        linked_user_id: '11111',
+        new_password: 'NewPassword#2026',
+      }),
+    }),
+    deps
+  )
+  assertEquals(spoofRec.status, 403, 'Owner recovery must reject mismatched client-supplied linked_user_id')
+
+  // 6. Legitimate recovery with dedicated OWNER_RECOVERY_SECRET + verified anilist:7681631 -> 200
+  const okRec = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/owner-recovery`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-recovery-key': TEST_ENV.OWNER_RECOVERY_SECRET,
+      },
+      body: JSON.stringify({
+        client_type: 'anilist',
+        access_token: 'owner-token',
+        new_password: 'RecoveredOwnerPassword#2',
+      }),
+    }),
+    deps
+  )
+  assertEquals(okRec.status, 200)
+})
+
+// =====================================================================
+// 8. REGRESSION TESTS — BLOCKER 4: MUTUALLY EXCLUSIVE MIGRATION FLAGS
+// =====================================================================
+
+registerTest('blocker-4 workflow: hikaru-deploy.yml rejects simultaneous dry_run_migrations + run_migrations in both shell guard and step conditions', async () => {
+  const wf = await readRepoFile('.github/workflows/hikaru-deploy.yml')
+
+  // Extract the exact bash script from "Verify Hikaru target isolation"
+  const guardMatch = wf.match(/- name: Verify Hikaru target isolation[\s\S]*?run: \|\n([\s\S]*?)\n\s+- name: Checkout repository/)
+  assert(guardMatch !== null, 'Could not locate Verify Hikaru target isolation run block')
+  const guardScript = guardMatch[1].replace(/^ {10}/gm, '')
+
+  const baseEnv = {
+    CONFIRM_TARGET_REF: 'zlozrvndksllbijznuho',
+    SUPABASE_PROJECT_REF: 'zlozrvndksllbijznuho',
+    SUPABASE_ACCESS_TOKEN: 'test-placeholder-token',
+    SUPABASE_DB_PASSWORD: 'test-placeholder-password',
+    DEPLOY_FUNCTIONS: 'false',
+  }
+
+  // Case 1: BOTH dry_run_migrations=true AND run_migrations=true -> MUST FAIL (exit 1) before any migration step
+  const bothTrue = await runBash(guardScript, {
+    ...baseEnv,
+    DRY_RUN_MIGRATIONS: 'true',
+    RUN_MIGRATIONS: 'true',
+  })
+  assertEquals(bothTrue.code, 1, 'Dispatch with both dry_run_migrations=true and run_migrations=true must exit 1')
+  assert(
+    bothTrue.stdout.toLowerCase().includes('mutually exclusive'),
+    `Expected mutually exclusive abort message, got: ${bothTrue.stdout}`
+  )
+
+  // Case 2: dry_run_migrations=true, run_migrations=false -> passes guard (exit 0)
+  const dryOnly = await runBash(guardScript, {
+    ...baseEnv,
+    DRY_RUN_MIGRATIONS: 'true',
+    RUN_MIGRATIONS: 'false',
+  })
+  assertEquals(dryOnly.code, 0, `Dry-run only should pass guard, got stderr=${dryOnly.stderr} stdout=${dryOnly.stdout}`)
+
+  // Case 3: dry_run_migrations=false, run_migrations=true -> passes guard (exit 0)
+  const runOnly = await runBash(guardScript, {
+    ...baseEnv,
+    DRY_RUN_MIGRATIONS: 'false',
+    RUN_MIGRATIONS: 'true',
+  })
+  assertEquals(runOnly.code, 0, `Run-migrations only should pass guard, got stderr=${runOnly.stderr} stdout=${runOnly.stdout}`)
+
+  // Case 4: dry_run_migrations=false, run_migrations=false -> exits 0 ("Nothing selected")
+  const neither = await runBash(guardScript, {
+    ...baseEnv,
+    DRY_RUN_MIGRATIONS: 'false',
+    RUN_MIGRATIONS: 'false',
+  })
+  assertEquals(neither.code, 0)
+  assert(neither.stdout.includes('Nothing selected to deploy'))
+
+  // Also verify step-level `if:` expressions enforce mutual exclusion across all 4 boolean pairs
+  const dryIfMatch = wf.match(/- name: Dry-run Database Migrations\n\s+if:\s*(.+)/)
+  const applyIfMatch = wf.match(/- name: Apply Database Migrations\n\s+if:\s*(.+)/)
+  assert(dryIfMatch !== null && applyIfMatch !== null, 'Could not locate migration step if: conditions')
+
+  const evalStepIf = (expr: string, dryRun: boolean, runMig: boolean): boolean => {
+    const normalized = expr.trim()
+    if (normalized === 'inputs.dry_run_migrations == true && inputs.run_migrations != true') {
+      return dryRun === true && runMig !== true
+    }
+    if (normalized === 'inputs.run_migrations == true && inputs.dry_run_migrations != true') {
+      return runMig === true && dryRun !== true
+    }
+    throw new Error(`Unexpected migration step if expression: ${normalized}`)
+  }
+
+  // (true, true): NEITHER step can execute!
+  assertEquals(evalStepIf(dryIfMatch[1], true, true), false)
+  assertEquals(evalStepIf(applyIfMatch[1], true, true), false)
+  // (true, false): ONLY Dry-run executes!
+  assertEquals(evalStepIf(dryIfMatch[1], true, false), true)
+  assertEquals(evalStepIf(applyIfMatch[1], true, false), false)
+  // (false, true): ONLY Apply executes!
+  assertEquals(evalStepIf(dryIfMatch[1], false, true), false)
+  assertEquals(evalStepIf(applyIfMatch[1], false, true), true)
+  // (false, false): NEITHER executes!
+  assertEquals(evalStepIf(dryIfMatch[1], false, false), false)
+  assertEquals(evalStepIf(applyIfMatch[1], false, false), false)
+
+  // Defense-in-depth shell guard inside Apply Database Migrations itself refuses execution if DRY_RUN_MIGRATIONS=true
+  const applyRunMatch = wf.match(/- name: Apply Database Migrations[\s\S]*?run: \|\n([\s\S]*?)\n\s+- name: Deploy Edge Functions/)
+  assert(applyRunMatch !== null, 'Could not locate Apply Database Migrations run block')
+  const applyScript = applyRunMatch[1].replace(/^ {10}/gm, '')
+  const applyGuardWithDryRun = await runBash(applyScript, {
+    ...baseEnv,
+    DRY_RUN_MIGRATIONS: 'true',
+    RUN_MIGRATIONS: 'true',
+  })
+  assertEquals(applyGuardWithDryRun.code, 1, 'Apply Database Migrations shell guard must abort if DRY_RUN_MIGRATIONS=true')
+  assert(applyGuardWithDryRun.stdout.includes('refusing to apply migrations'))
 })

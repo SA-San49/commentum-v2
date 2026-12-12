@@ -1,7 +1,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
 import { validateUserInfo, validateMediaInfo, UserInfo, MediaInfo } from '../shared/clientAPIs.ts'
-import { verifyAdminAccess, getUserRole, getDisplayRole, extractAuthToken } from '../shared/auth.ts'
+import { verifyAdminAccess, getUserRole, getDisplayRole, extractAuthToken, canModerate, resolveEffectiveTargetRole, isSameProviderIdentity } from '../shared/auth.ts'
 import { verifyClientToken } from '../shared/clientAuth.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
 import { queueFcmNotification } from '../shared/fcmNotifications.ts'
@@ -262,15 +262,15 @@ serve(async (req) => {
           { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
-      if (comment.user_id !== user_id) {
+      if (!isSameProviderIdentity(comment.client_type, comment.user_id, effectiveClientType, user_id)) {
         return new Response(
           JSON.stringify({ error: 'You can only delete your own comments. Use mod_delete for moderation.' }),
           { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
-      userRole = await getUserRole(supabase, user_id)
+      userRole = await getUserRole(supabase, effectiveClientType, user_id)
     } else if (action === 'mod_delete') {
-      const adminVerification = await verifyAdminAccess(supabase, user_id)
+      const adminVerification = await verifyAdminAccess(supabase, effectiveClientType, user_id)
       if (!adminVerification.valid) {
         return new Response(
           JSON.stringify({ error: adminVerification.reason || 'Insufficient permissions' }),
@@ -279,7 +279,7 @@ serve(async (req) => {
       }
       userRole = adminVerification.role
     } else if (action !== 'translate') {
-      userRole = await getUserRole(supabase, user_id)
+      userRole = await getUserRole(supabase, effectiveClientType, user_id)
     }
 
     if (action !== 'mod_delete' && action !== 'translate') {
@@ -324,6 +324,7 @@ serve(async (req) => {
 
       case 'edit':
         return await handleEditComment(supabase, {
+          client_type: effectiveClientType,
           comment_id,
           user_id,
           content,
@@ -335,6 +336,7 @@ serve(async (req) => {
 
       case 'delete':
         return await handleDeleteComment(supabase, {
+          client_type: effectiveClientType,
           comment_id,
           user_id,
           userRole,
@@ -859,7 +861,7 @@ async function handleCreateComment(supabase: any, params: any) {
 }
 
 async function handleEditComment(supabase: any, params: any) {
-  const { comment_id, user_id, content, userRole, req, token, anilistToken } = params
+  const { client_type, comment_id, user_id, content, userRole, req, token, anilistToken } = params
 
   const { data: comment } = await supabase
     .from('comments')
@@ -888,7 +890,7 @@ async function handleEditComment(supabase: any, params: any) {
     )
   }
 
-  if (comment.user_id !== user_id) {
+  if (!isSameProviderIdentity(comment.client_type, comment.user_id, client_type, user_id)) {
     return new Response(
       JSON.stringify({ error: 'You can only edit your own comments' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -1027,7 +1029,7 @@ async function handleEditComment(supabase: any, params: any) {
 
 // Original delete - for own comments only
 async function handleDeleteComment(supabase: any, params: any) {
-  const { comment_id, user_id, userRole, req, token, anilistToken } = params
+  const { client_type, comment_id, user_id, userRole, req, token, anilistToken } = params
 
   const { data: comment } = await supabase
     .from('comments')
@@ -1049,7 +1051,7 @@ async function handleDeleteComment(supabase: any, params: any) {
     )
   }
 
-  if (comment.user_id !== user_id) {
+  if (!isSameProviderIdentity(comment.client_type, comment.user_id, client_type, user_id)) {
     return new Response(
       JSON.stringify({ error: 'You can only delete your own comments. Use mod_delete for moderation.' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -1165,8 +1167,8 @@ async function handleModDeleteComment(supabase: any, params: any) {
     )
   }
 
-  if (String(comment.user_id) !== String(user_id)) {
-    const targetRole = await resolveEffectiveTargetRole(supabase, comment.user_id, comment.user_role)
+  if (!isSameProviderIdentity(comment.client_type, comment.user_id, verifiedUserFromToken?.provider, user_id)) {
+    const targetRole = await resolveEffectiveTargetRole(supabase, comment.client_type, comment.user_id, comment.user_role)
     if (!canModerate(userRole, targetRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot delete a comment authored by a user with equal or higher role' }),

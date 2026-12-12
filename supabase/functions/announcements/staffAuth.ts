@@ -2,7 +2,7 @@
 // Supports PBKDF2 password hashing (100,000 iterations SHA-256)
 // Provides dual storage: PostgreSQL dashboard_users table with config fallback
 
-import { constantTimeEqual, isProtectedOwnerId } from '../shared/auth.ts'
+import { constantTimeEqual, isProtectedOwner, normalizeProvider, providerDbVariants, formatProviderIdentity, parseProviderIdentity } from '../shared/auth.ts'
 
 export type DashboardRole = 'owner' | 'super_admin' | 'app_owner' | 'admin' | 'moderator'
 
@@ -420,13 +420,20 @@ export async function revokeUserSessions(supabase: any, userId: number): Promise
 // Commentum Role Synchronization
 // ------------------------------------
 
-export async function syncCommentumRole(supabase: any, role: string, userId: string | undefined | null, isRemove = false) {
-  if (!userId) return
-  const userIdStr = String(userId).trim()
-  if (!userIdStr) return
+export async function syncCommentumRole(
+  supabase: any,
+  role: string,
+  provider: string | undefined | null,
+  userId: string | undefined | null,
+  isRemove = false
+) {
+  const normProvider = normalizeProvider(provider)
+  const userIdStr = String(userId ?? '').trim()
+  const identityKey = formatProviderIdentity(normProvider, userIdStr)
+  if (!normProvider || !userIdStr || !identityKey) return
 
-  // Never allow sync to strip or demote a protected global owner
-  if (isProtectedOwnerId(userIdStr) && (isRemove || role !== 'owner')) {
+  // Never allow sync to strip or demote a protected global owner (e.g. anilist:7681631)
+  if (isProtectedOwner(normProvider, userIdStr) && (isRemove || role !== 'owner')) {
     return
   }
 
@@ -442,29 +449,31 @@ export async function syncCommentumRole(supabase: any, role: string, userId: str
     try {
       const { data } = await supabase.from('config').select('value').eq('key', k).single()
       let list: string[] = data?.value ? JSON.parse(data.value).map((x: any) => String(x)) : []
-      const contains = list.includes(userIdStr)
+      const contains = list.some((entry) => parseProviderIdentity(entry)?.key === identityKey)
 
       if (r === role && !isRemove) {
         if (!contains) {
-          list.push(userIdStr)
+          list.push(identityKey)
           await supabase.from('config').upsert({ key: k, value: JSON.stringify(list) }, { onConflict: 'key' })
         }
       } else if (contains) {
         // Never remove a protected global owner from owner_users
-        if (k === 'owner_users' && isProtectedOwnerId(userIdStr)) {
+        if (k === 'owner_users' && isProtectedOwner(normProvider, userIdStr)) {
           continue
         }
-        list = list.filter(id => id !== userIdStr)
+        list = list.filter((entry) => parseProviderIdentity(entry)?.key !== identityKey)
         await supabase.from('config').upsert({ key: k, value: JSON.stringify(list) }, { onConflict: 'key' })
       }
     } catch (_) {}
   }
 
-  // Keep commentum_users and comments in sync as well
+  // Keep provider-scoped commentum_users and comments in sync as well
   const targetRole = isRemove ? 'user' : (roleMap[role] ? role : 'user')
-  if (isProtectedOwnerId(userIdStr) && targetRole !== 'owner') {
+  if (isProtectedOwner(normProvider, userIdStr) && targetRole !== 'owner') {
     return
   }
+
+  const variants = providerDbVariants(normProvider)
 
   try {
     await supabase
@@ -473,6 +482,7 @@ export async function syncCommentumRole(supabase: any, role: string, userId: str
         commentum_user_role: targetRole,
         updated_at: new Date().toISOString(),
       })
+      .in('commentum_client_type', variants)
       .eq('commentum_user_id', userIdStr)
   } catch (_) {}
 
@@ -480,6 +490,7 @@ export async function syncCommentumRole(supabase: any, role: string, userId: str
     await supabase
       .from('comments')
       .update({ user_role: targetRole })
+      .in('client_type', variants)
       .eq('user_id', userIdStr)
   } catch (_) {}
 }

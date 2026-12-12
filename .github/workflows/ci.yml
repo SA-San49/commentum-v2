@@ -32,7 +32,9 @@ jobs:
           for f in \
             supabase/functions/shared/hikaruConfig.ts \
             supabase/functions/shared/clientAuth.ts \
+            supabase/functions/shared/configCache.ts \
             supabase/functions/shared/auth.ts \
+            supabase/functions/points/privacy.ts \
             supabase/functions/announcements/staffAuth.ts \
             supabase/functions/announcements/dashboard.ts \
             supabase/functions/announcements/router.ts \
@@ -51,7 +53,7 @@ jobs:
 
       - name: Run Automated Security & Ownership Tests (Deno)
         run: |
-          deno test --allow-env --allow-read supabase/functions/_tests/
+          deno test --allow-env --allow-read --allow-run=bash supabase/functions/_tests/
 
   migrations-and-workflow-audit:
     name: SQL Migrations & Workflow Safety Checks
@@ -92,6 +94,16 @@ jobs:
               'trg_protect_last_dashboard_owner',
               'trg_protect_global_owner_config',
               'trg_protect_global_owner_user',
+              'REVOKE ALL ON public.user_points FROM PUBLIC, anon, authenticated;',
+              'GRANT SELECT (',
+              'CREATE OR REPLACE VIEW public.public_user_points',
+              'REVOKE ALL ON FUNCTION public.get_user_points(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
+              'REVOKE ALL ON FUNCTION public.get_user_points_base(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
+              'REVOKE ALL ON FUNCTION public.get_unified_user_record(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
+              'REVOKE ALL ON public.commentum_user_summary FROM PUBLIC, anon, authenticated;',
+              'CREATE OR REPLACE FUNCTION public.get_public_user_points(',
+              'CREATE OR REPLACE FUNCTION public.get_user_role(',
+              '["anilist:7681631"]',
           ]:
               assert required in s053, f"Missing required hardening SQL in 053: {required}"
 
@@ -130,5 +142,10 @@ jobs:
                   elif chr(36) + "{{" in line and ("inputs." in line or "github.event.inputs." in line):
                       raise AssertionError(f"Unsafe input interpolation in run: block at line {lineno}")
 
-          print("OK: hikaru-deploy.yml isolation & input injection checks passed")
+          # Verify dry_run_migrations and run_migrations are strictly mutually exclusive
+          assert 'if [ "$DRY_RUN_MIGRATIONS" = "true" ] && [ "$RUN_MIGRATIONS" = "true" ]; then' in wf, "Missing shell mutual exclusion guard"
+          assert 'if: inputs.dry_run_migrations == true && inputs.run_migrations != true' in wf, "Missing dry-run step mutual exclusion condition"
+          assert 'if: inputs.run_migrations == true && inputs.dry_run_migrations != true' in wf, "Missing apply step mutual exclusion condition"
+
+          print("OK: hikaru-deploy.yml isolation, mutual exclusion & input injection checks passed")
           PY

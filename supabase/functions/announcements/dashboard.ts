@@ -1282,14 +1282,14 @@ export function renderAnnouncementDashboard(): string {
         </div>
 
         <div class="form-group">
-          <label class="form-label">Setup Key (DASHBOARD_SETUP_SECRET, ADMIN_SECRET, or Service Role Key)</label>
-          <input type="password" id="setupSecretKey" class="form-control" placeholder="Enter your deployment setup secret">
+          <label class="form-label">Setup Key (DASHBOARD_SETUP_SECRET)</label>
+          <input type="password" id="setupSecretKey" class="form-control" placeholder="Enter DASHBOARD_SETUP_SECRET">
         </div>
 
         <div class="form-group">
-          <label class="form-label">Linked AniList User ID (Optional)</label>
-          <input type="text" id="setupLinkedId" class="form-control" value="7681631" placeholder="AniList user ID (e.g., 7681631)">
-          <span style="font-size:11px; color:var(--text-muted);">Links your profile and binds permissions automatically.</span>
+          <label class="form-label">AniList OAuth Access Token (Protected Global Owner)</label>
+          <input type="password" id="setupOAuthToken" class="form-control" placeholder="Enter verified AniList OAuth token for anilist:7681631">
+          <span style="font-size:11px; color:var(--text-muted);">Live-verified against AniList OAuth. Owner identity is derived strictly from the verified token.</span>
         </div>
 
         <div class="form-group">
@@ -2035,16 +2035,20 @@ export function renderAnnouncementDashboard(): string {
     async function submitMasterSetup() {
       const username = document.getElementById('setupUsername').value.trim();
       const displayName = document.getElementById('setupDisplayName').value.trim();
-      const linkedId = document.getElementById('setupLinkedId').value.trim();
+      const oauthToken = document.getElementById('setupOAuthToken').value.trim();
       const password = document.getElementById('setupPassword').value;
       const setupKey = document.getElementById('setupSecretKey').value.trim();
 
       if (!setupKey) {
-        showToast('Setup Key is required to initialize the Master account.', 'error');
+        showToast('DASHBOARD_SETUP_SECRET Setup Key is required to initialize the Master account.', 'error');
         return;
       }
-      if (!password || password.length < 6) {
-        showToast('Password must be at least 6 characters long.', 'error');
+      if (!oauthToken) {
+        showToast('Verified AniList OAuth Access Token is required to initialize the Master account.', 'error');
+        return;
+      }
+      if (!password || password.length < 8) {
+        showToast('Password must be at least 8 characters long.', 'error');
         return;
       }
 
@@ -2055,13 +2059,15 @@ export function renderAnnouncementDashboard(): string {
       try {
         const res = await fetch('/functions/v1/announcements/auth/setup', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-setup-key': setupKey,
+            'Authorization': 'Bearer ' + oauthToken
+          },
           body: JSON.stringify({
             username: username || 'hikaru',
             display_name: displayName || 'Hikaru',
-            linked_user_id: linkedId || '7681631',
-            linked_client_type: 'anilist',
-            linked_username: 'San121w',
+            client_type: 'anilist',
             setup_key: setupKey,
             password: password
           })

@@ -9,7 +9,7 @@ import { createModalResponse, createDiscordResponse } from '../utils.ts'
 import { queueFcmNotification } from '../../shared/fcmNotifications.ts'
 import { queueDiscordNotification } from '../../shared/discordNotifications.ts'
 import { getDanModAuth, danDeleteComment } from '../../shared/dantotsuClient.ts'
-import { getUserRole, canModerate, resolveEffectiveTargetRole, STAFF_ROLES } from '../../shared/auth.ts'
+import { getUserRole, canModerate, resolveEffectiveTargetRole, isSameProviderIdentity, STAFF_ROLES } from '../../shared/auth.ts'
 
 // Discord interaction types
 const InteractionType = {
@@ -89,8 +89,8 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
           .select('id, user_id, user_role, username, client_type, content, media_id, media_type, media_title')
           .eq('id', commentId)
           .single()
-        if (comment && String(comment.user_id) !== String(registration?.platform_user_id || userId)) {
-          const effectiveAuthorRole = await resolveEffectiveTargetRole(supabase, comment.user_id, comment.user_role)
+        if (comment && !isSameProviderIdentity(comment.client_type, comment.user_id, registration?.platform, registration?.platform_user_id)) {
+          const effectiveAuthorRole = await resolveEffectiveTargetRole(supabase, comment.client_type, comment.user_id, comment.user_role)
           if (!canModerate(userRole, effectiveAuthorRole)) {
             return createDiscordResponse('❌ Cannot delete comment from a user with equal or higher role.', true)
           }
@@ -162,14 +162,16 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
       case 'modal_warn': {
         // modal_warn:userId
         const targetUserId = id1
-        const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, targetUserId)
-        if (!canModerate(userRole, effectiveTargetRole)) {
-          return createDiscordResponse('❌ Cannot warn a user with equal or higher role.', true)
-        }
         const { data: targetUsers } = await supabase
           .from('commentum_users')
-          .select('commentum_client_type, commentum_user_warnings')
+          .select('commentum_client_type, commentum_user_role, commentum_user_warnings')
           .eq('commentum_user_id', targetUserId)
+        for (const u of targetUsers || []) {
+          const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, u.commentum_client_type, targetUserId, u.commentum_user_role)
+          if (!canModerate(userRole, effectiveTargetRole)) {
+            return createDiscordResponse('❌ Cannot warn a user with equal or higher role.', true)
+          }
+        }
 
         if (!targetUsers || targetUsers.length === 0) {
           return createDiscordResponse('❌ User not found.', true)
@@ -211,17 +213,19 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
       case 'modal_mute': {
         // modal_mute:userId
         const targetUserId = id1
-        const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, targetUserId)
-        if (!canModerate(userRole, effectiveTargetRole)) {
-          return createDiscordResponse('❌ Cannot mute a user with equal or higher role.', true)
-        }
         const muteUntil = new Date(Date.now() + 24 * 60 * 60 * 1000) // 24 hours
 
-        // Mute user across all platforms
+        // Mute user across all matched platforms (provider-aware role check per row)
         const { data: targetUsers } = await supabase
           .from('commentum_users')
-          .select('commentum_client_type')
+          .select('commentum_client_type, commentum_user_role')
           .eq('commentum_user_id', targetUserId)
+        for (const u of targetUsers || []) {
+          const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, u.commentum_client_type, targetUserId, u.commentum_user_role)
+          if (!canModerate(userRole, effectiveTargetRole)) {
+            return createDiscordResponse('❌ Cannot mute a user with equal or higher role.', true)
+          }
+        }
 
         for (const u of targetUsers || []) {
           await supabase.rpc('mute_commentum_user', {
@@ -264,16 +268,18 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
           return createDiscordResponse('❌ Only administrators can ban users.', true)
         }
         const targetUserId = id1
-        const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, targetUserId)
-        if (!canModerate(userRole, effectiveTargetRole)) {
-          return createDiscordResponse('❌ Cannot ban a user with equal or higher role.', true)
-        }
 
-        // Ban user across all platforms
+        // Ban user across all matched platforms (provider-aware role check per row)
         const { data: targetUsers } = await supabase
           .from('commentum_users')
-          .select('commentum_client_type')
+          .select('commentum_client_type, commentum_user_role')
           .eq('commentum_user_id', targetUserId)
+        for (const u of targetUsers || []) {
+          const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, u.commentum_client_type, targetUserId, u.commentum_user_role)
+          if (!canModerate(userRole, effectiveTargetRole)) {
+            return createDiscordResponse('❌ Cannot ban a user with equal or higher role.', true)
+          }
+        }
 
         for (const u of targetUsers || []) {
           await supabase.rpc('ban_commentum_user', {
@@ -314,17 +320,29 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
         // modal_del_warn:commentId:userId
         const commentId = id1
         const targetUserId = id2
-        const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, targetUserId)
-        if (!canModerate(userRole, effectiveTargetRole)) {
-          return createDiscordResponse('❌ Cannot moderate a user with equal or higher role.', true)
-        }
 
-        // Delete comment
+        // Fetch comment & user rows first so authority checks are strictly provider-aware
         const { data: comment } = await supabase
           .from('comments')
-          .select('id, user_id, username, client_type, content, media_id, media_type, media_title')
+          .select('id, user_id, user_role, username, client_type, content, media_id, media_type, media_title')
           .eq('id', commentId)
           .single()
+        if (comment) {
+          const commentAuthorRole = await resolveEffectiveTargetRole(supabase, comment.client_type, comment.user_id, comment.user_role)
+          if (!canModerate(userRole, commentAuthorRole)) {
+            return createDiscordResponse('❌ Cannot moderate a user with equal or higher role.', true)
+          }
+        }
+        const { data: targetUsersPrecheck } = await supabase
+          .from('commentum_users')
+          .select('commentum_client_type, commentum_user_role')
+          .eq('commentum_user_id', targetUserId)
+        for (const u of targetUsersPrecheck || []) {
+          const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, u.commentum_client_type, targetUserId, u.commentum_user_role)
+          if (!canModerate(userRole, effectiveTargetRole)) {
+            return createDiscordResponse('❌ Cannot moderate a user with equal or higher role.', true)
+          }
+        }
         await supabase
           .from('comments')
           .update({ deleted: true, deleted_at: new Date().toISOString(), deleted_by: userId })
@@ -399,17 +417,29 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
         }
         const commentId = id1
         const targetUserId = id2
-        const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, targetUserId)
-        if (!canModerate(userRole, effectiveTargetRole)) {
-          return createDiscordResponse('❌ Cannot ban a user with equal or higher role.', true)
-        }
 
-        // Delete comment
+        // Fetch comment & user rows first so authority checks are strictly provider-aware
         const { data: comment } = await supabase
           .from('comments')
-          .select('id, user_id, username, client_type, content, media_id, media_type, media_title')
+          .select('id, user_id, user_role, username, client_type, content, media_id, media_type, media_title')
           .eq('id', commentId)
           .single()
+        if (comment) {
+          const commentAuthorRole = await resolveEffectiveTargetRole(supabase, comment.client_type, comment.user_id, comment.user_role)
+          if (!canModerate(userRole, commentAuthorRole)) {
+            return createDiscordResponse('❌ Cannot ban a user with equal or higher role.', true)
+          }
+        }
+        const { data: targetUsersBanPrecheck } = await supabase
+          .from('commentum_users')
+          .select('commentum_client_type, commentum_user_role')
+          .eq('commentum_user_id', targetUserId)
+        for (const u of targetUsersBanPrecheck || []) {
+          const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, u.commentum_client_type, targetUserId, u.commentum_user_role)
+          if (!canModerate(userRole, effectiveTargetRole)) {
+            return createDiscordResponse('❌ Cannot ban a user with equal or higher role.', true)
+          }
+        }
         await supabase
           .from('comments')
           .update({ deleted: true, deleted_at: new Date().toISOString(), deleted_by: userId })
@@ -573,10 +603,10 @@ async function handleButtonInteraction(supabase: any, interaction: any): Promise
           return createButtonResponse(`🗑️ Comment already deleted by **${deleterName}**.`, true)
         }
 
-        // Allow user to delete their own comment, or if moderator can moderate target user
-        const isSelf = String(comment.user_id) === String(userId)
-        const targetUserRole = comment.user_role || await getTargetUserRole(supabase, comment.user_id, comment.client_type)
-        if (!isSelf && !canModerateUser(userRole, targetUserRole)) {
+        // Allow user to delete their own comment (provider-aware), or if moderator can moderate target user
+        const isSelf = isSameProviderIdentity(comment.client_type, comment.user_id, registration?.platform, registration?.platform_user_id)
+        const targetUserRole = await resolveEffectiveTargetRole(supabase, comment.client_type, comment.user_id, comment.user_role)
+        if (!isSelf && !canModerate(userRole, targetUserRole)) {
           return createButtonResponse(`❌ Cannot delete comment from **${targetUserRole}**. You need higher role.`, true)
         }
 
@@ -1033,14 +1063,13 @@ function createButtonResponse(content: string, ephemeral: boolean = false): Resp
 }
 
 
-// Resolve the effective role: discord_users row, plus the platform ID and the
-// Discord ID looked up in commentum_users / config (highest wins).
-async function resolveRole(supabase: any, discordUserId: string, registration: any): Promise<string> {
+// Resolve the effective role strictly for the registered (platform, platform_user_id) pair.
+// Never resolves bare Discord snowflakes or cross-provider numeric IDs.
+async function resolveRole(supabase: any, _discordUserId: string, registration: any): Promise<string> {
   let role = registration?.user_role || 'user'
-  const ids = [registration?.platform_user_id, discordUserId].filter(Boolean).map(String)
-  for (const id of ids) {
+  if (registration?.platform && registration?.platform_user_id) {
     try {
-      const r = await getUserRole(supabase, id)
+      const r = await getUserRole(supabase, registration.platform, registration.platform_user_id)
       if ((ROLE_HIERARCHY[r] || 0) > (ROLE_HIERARCHY[role] || 0)) role = r
     } catch (_e) { /* keep current */ }
   }
@@ -1057,26 +1086,28 @@ const ROLE_HIERARCHY: Record<string, number> = {
   'owner': 5
 }
 
-// Check if moderator can perform action on target
+// Check if moderator can perform action on target (delegates to authoritative shared/auth.ts canModerate)
 function canModerateUser(moderatorRole: string, targetRole: string): boolean {
-  if (moderatorRole === 'owner') return true
-  if (moderatorRole === 'app_owner' && targetRole !== 'owner') return true
-  if (moderatorRole === 'super_admin' && !['owner', 'app_owner'].includes(targetRole)) return true
-  return (ROLE_HIERARCHY[moderatorRole] || 0) > (ROLE_HIERARCHY[targetRole] || 0)
+  return canModerate(moderatorRole, targetRole)
 }
 
-// Get target user's role from commentum_users table
+// Get target user's effective provider-aware role across commentum_users / protected owner / config
 async function getTargetUserRole(supabase: any, targetUserId: string, clientType?: string): Promise<string> {
-  let query = supabase
-    .from('commentum_users')
-    .select('commentum_user_role')
-    .eq('commentum_user_id', targetUserId)
   if (clientType) {
-    query = query.eq('commentum_client_type', clientType)
+    return await resolveEffectiveTargetRole(supabase, clientType, targetUserId)
   }
-  const { data } = await query.limit(1).maybeSingle()
-  
-  return data?.commentum_user_role || 'user'
+  const { data: rows } = await supabase
+    .from('commentum_users')
+    .select('commentum_client_type, commentum_user_role')
+    .eq('commentum_user_id', targetUserId)
+  let highest = 'user'
+  for (const row of (rows || [])) {
+    const r = await resolveEffectiveTargetRole(supabase, row.commentum_client_type, targetUserId, row.commentum_user_role)
+    if ((ROLE_HIERARCHY[r] || 0) > (ROLE_HIERARCHY[highest] || 0)) {
+      highest = r
+    }
+  }
+  return highest
 }
 
 export async function routeInteraction(supabase: any, interaction: any): Promise<Response> {

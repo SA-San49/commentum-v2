@@ -1,9 +1,10 @@
-// Authentication and role-authority utilities for Commentum v2
+// Authentication and provider-aware role-authority utilities for Commentum v2
 import { verifyClientToken, VerifiedUser } from './clientAuth.ts'
 import { getConfigs } from './configCache.ts'
-import { HIKARU_PROTECTED_OWNER_IDS } from './hikaruConfig.ts'
+import { HIKARU_PROTECTED_OWNER_IDENTITIES } from './hikaruConfig.ts'
 
 export type CommentumRole = 'user' | 'moderator' | 'admin' | 'super_admin' | 'app_owner' | 'owner'
+export type SupportedProvider = 'anilist' | 'mal' | 'simkl'
 
 const ROLE_ORDER: readonly CommentumRole[] = [
   'user',
@@ -22,10 +23,99 @@ export const STAFF_ROLES: readonly CommentumRole[] = [
   'owner',
 ]
 
-export function isProtectedOwnerId(userId: string | number | null | undefined): boolean {
-  if (userId === null || userId === undefined) return false
+/**
+ * Normalize a provider/client_type into a canonical provider key.
+ * Returns empty string for missing or unsupported providers (fail closed).
+ */
+export function normalizeProvider(provider: string | null | undefined): SupportedProvider | '' {
+  const raw = String(provider ?? '').toLowerCase().trim()
+  if (raw === 'anilist') return 'anilist'
+  if (raw === 'mal' || raw === 'myanimelist') return 'mal'
+  if (raw === 'simkl') return 'simkl'
+  return ''
+}
+
+/**
+ * Return the DB client_type values that correspond to a canonical provider
+ * (handles historical 'mal' / 'myanimelist' alias without leaking across providers).
+ */
+export function providerDbVariants(provider: string | null | undefined): string[] {
+  const norm = normalizeProvider(provider)
+  if (norm === 'mal') return ['mal', 'myanimelist']
+  if (norm === 'anilist') return ['anilist']
+  if (norm === 'simkl') return ['simkl']
+  return []
+}
+
+/**
+ * Format a strictly provider-qualified identity string ("<provider>:<user_id>").
+ * Returns null if provider is missing/unsupported or userId is blank.
+ */
+export function formatProviderIdentity(
+  provider: string | null | undefined,
+  userId: string | number | null | undefined
+): string | null {
+  const norm = normalizeProvider(provider)
+  if (!norm) return null
+  if (userId === null || userId === undefined) return null
   const idStr = String(userId).trim()
-  return (HIKARU_PROTECTED_OWNER_IDS as readonly string[]).includes(idStr)
+  if (!idStr) return null
+  return `${norm}:${idStr}`
+}
+
+/**
+ * Parse a provider-qualified identity string ("<provider>:<user_id>").
+ * Bare numeric IDs or unsupported providers return null (never match).
+ */
+export function parseProviderIdentity(
+  entry: unknown
+): { provider: SupportedProvider; userId: string; key: string } | null {
+  if (typeof entry !== 'string') return null
+  const trimmed = entry.trim()
+  const idx = trimmed.indexOf(':')
+  if (idx <= 0 || idx === trimmed.length - 1) return null
+  const rawProvider = trimmed.slice(0, idx)
+  const rawUserId = trimmed.slice(idx + 1).trim()
+  const norm = normalizeProvider(rawProvider)
+  if (!norm || !rawUserId) return null
+  return { provider: norm, userId: rawUserId, key: `${norm}:${rawUserId}` }
+}
+
+/**
+ * Compare two (provider, userId) pairs using normalized canonical provider identities.
+ */
+export function isSameProviderIdentity(
+  providerA: string | null | undefined,
+  userIdA: string | number | null | undefined,
+  providerB: string | null | undefined,
+  userIdB: string | number | null | undefined
+): boolean {
+  const a = formatProviderIdentity(providerA, userIdA)
+  const b = formatProviderIdentity(providerB, userIdB)
+  return a !== null && a === b
+}
+
+/**
+ * Check whether a (provider, userId) pair is a protected global owner.
+ * Strictly requires BOTH the exact provider and user ID (e.g. anilist:7681631).
+ */
+export function isProtectedOwner(
+  provider: string | null | undefined,
+  userId: string | number | null | undefined
+): boolean {
+  const identity = formatProviderIdentity(provider, userId)
+  if (!identity) return false
+  return (HIKARU_PROTECTED_OWNER_IDENTITIES as readonly string[]).includes(identity)
+}
+
+/**
+ * Check whether a serialized provider-qualified identity string (e.g. in config.owner_users)
+ * represents a protected global owner.
+ */
+export function isProtectedOwnerIdentity(identity: string | null | undefined): boolean {
+  const parsed = parseProviderIdentity(identity)
+  if (!parsed) return false
+  return (HIKARU_PROTECTED_OWNER_IDENTITIES as readonly string[]).includes(parsed.key)
 }
 
 export function isGlobalOwner(role: string | null | undefined): boolean {
@@ -43,9 +133,13 @@ export function highestRole(a: string, b: string): CommentumRole {
   return idxA >= idxB ? normA : normB
 }
 
-// Check if user has admin/moderator role based on user_id only
-export async function verifyAdminAccess(supabase: any, userId: string) {
-  const userRole = await getUserRole(supabase, userId)
+// Check if (provider, userId) has staff/moderator access
+export async function verifyAdminAccess(
+  supabase: any,
+  provider: string | null | undefined,
+  userId: string | number | null | undefined
+) {
+  const userRole = await getUserRole(supabase, provider, userId)
   if (!STAFF_ROLES.includes(userRole as CommentumRole)) {
     return { valid: false, reason: 'Insufficient permissions' }
   }
@@ -54,7 +148,7 @@ export async function verifyAdminAccess(supabase: any, userId: string) {
 }
 
 /**
- * Verify client token AND check admin access in one call
+ * Verify client token AND check provider-scoped admin access in one call
  */
 export async function verifyTokenAndAdminAccess(
   supabase: any,
@@ -71,7 +165,11 @@ export async function verifyTokenAndAdminAccess(
     return { valid: false, reason: 'Invalid or expired access token' }
   }
 
-  const adminAccess = await verifyAdminAccess(supabase, verifiedUser.provider_user_id)
+  const adminAccess = await verifyAdminAccess(
+    supabase,
+    verifiedUser.provider,
+    verifiedUser.provider_user_id
+  )
   if (!adminAccess.valid) {
     return { valid: false, reason: adminAccess.reason }
   }
@@ -83,28 +181,43 @@ export async function verifyTokenAndAdminAccess(
   }
 }
 
-// Get user role: protected global owner check + commentum_users table + config lists.
-// Evaluates highest valid role across sources so protected owners can never lose authority
-// due to a stale single-platform row.
-export async function getUserRole(supabase: any, userId: string): Promise<CommentumRole> {
+/**
+ * Provider-aware user role resolution:
+ * 1. Fail closed to 'user' if provider or userId is missing/invalid.
+ * 2. Protected global owner check strictly on (provider, userId) -> e.g. anilist:7681631.
+ * 3. Provider-scoped commentum_users lookup (never reads rows from other providers).
+ * 4. Provider-qualified config role-list lookup (strictly matches "provider:user_id" only;
+ *    bare numeric IDs never match across providers).
+ */
+export async function getUserRole(
+  supabase: any,
+  provider: string | null | undefined,
+  userId: string | number | null | undefined
+): Promise<CommentumRole> {
   try {
-    const userIdStr = String(userId).trim()
-    if (!userIdStr) return 'user'
+    const normProvider = normalizeProvider(provider)
+    const userIdStr = String(userId ?? '').trim()
+    if (!normProvider || !userIdStr) return 'user'
 
-    if (isProtectedOwnerId(userIdStr)) {
+    const identityKey = `${normProvider}:${userIdStr}`
+    if (isProtectedOwner(normProvider, userIdStr)) {
       return 'owner'
     }
 
     let resolvedRole: CommentumRole = 'user'
 
-    // 1. Table lookup: highest role across all client rows for this user.
+    // 1. Provider-scoped table lookup in commentum_users
     try {
+      const variants = providerDbVariants(normProvider)
       const { data: rows } = await supabase
         .from('commentum_users')
-        .select('commentum_user_role')
+        .select('commentum_client_type, commentum_user_role')
+        .in('commentum_client_type', variants)
         .eq('commentum_user_id', userIdStr)
 
       for (const r of (rows || [])) {
+        // Defense in depth: verify row provider matches even if a mock client ignored .in()
+        if (normalizeProvider(r?.commentum_client_type) !== normProvider) continue
         const v = String(r?.commentum_user_role || 'user').toLowerCase()
         if ((ROLE_ORDER as readonly string[]).includes(v)) {
           resolvedRole = highestRole(resolvedRole, v)
@@ -117,7 +230,7 @@ export async function getUserRole(supabase: any, userId: string): Promise<Commen
       // Fall through to config on table errors.
     }
 
-    // 2. Config lookup (dual-maintained role lists).
+    // 2. Provider-qualified config lookup (strictly matches "provider:user_id")
     const roles = await getConfigs(supabase, [
       'owner_users',
       'app_owner_users',
@@ -126,16 +239,19 @@ export async function getUserRole(supabase: any, userId: string): Promise<Commen
       'moderator_users',
     ])
 
-    const listHas = (list: any): boolean => {
+    const listHasIdentity = (list: any): boolean => {
       if (!Array.isArray(list)) return false
-      return list.some((entry: any) => String(entry) === userIdStr)
+      return list.some((entry: any) => {
+        const parsed = parseProviderIdentity(entry)
+        return parsed !== null && parsed.key === identityKey
+      })
     }
 
-    if (listHas(roles.owner_users)) return 'owner'
-    if (listHas(roles.app_owner_users)) resolvedRole = highestRole(resolvedRole, 'app_owner')
-    if (listHas(roles.super_admin_users)) resolvedRole = highestRole(resolvedRole, 'super_admin')
-    if (listHas(roles.admin_users)) resolvedRole = highestRole(resolvedRole, 'admin')
-    if (listHas(roles.moderator_users)) resolvedRole = highestRole(resolvedRole, 'moderator')
+    if (listHasIdentity(roles.owner_users)) return 'owner'
+    if (listHasIdentity(roles.app_owner_users)) resolvedRole = highestRole(resolvedRole, 'app_owner')
+    if (listHasIdentity(roles.super_admin_users)) resolvedRole = highestRole(resolvedRole, 'super_admin')
+    if (listHasIdentity(roles.admin_users)) resolvedRole = highestRole(resolvedRole, 'admin')
+    if (listHasIdentity(roles.moderator_users)) resolvedRole = highestRole(resolvedRole, 'moderator')
 
     return resolvedRole
   } catch (error) {
@@ -145,29 +261,20 @@ export async function getUserRole(supabase: any, userId: string): Promise<Commen
 }
 
 /**
- * Resolve the effective role of a moderation/role-change target across all sources
- * (protected global owner IDs, commentum_users rows, and config lists).
+ * Resolve the effective role of a moderation/role-change target strictly for (provider, targetUserId)
+ * across protected owner identities, provider-scoped commentum_users rows, and provider-qualified config lists.
  */
 export async function resolveEffectiveTargetRole(
   supabase: any,
-  targetUserId: string | number,
+  provider: string | null | undefined,
+  targetUserId: string | number | null | undefined,
   rowRole?: string | null
 ): Promise<CommentumRole> {
-  const idStr = String(targetUserId || '').trim()
-  if (isProtectedOwnerId(idStr)) return 'owner'
-  const globalRole = await getUserRole(supabase, idStr)
+  if (isProtectedOwner(provider, targetUserId)) return 'owner'
+  const globalRole = await getUserRole(supabase, provider, targetUserId)
   return highestRole(rowRole || 'user', globalRole)
 }
 
-/**
- * Strict moderation authority check:
- * - Global `owner` can NEVER be banned, muted, warned, or moderated via ordinary moderation APIs.
- * - Global `owner` can moderate all non-owner roles (`app_owner`, `super_admin`, `admin`, `moderator`, `user`).
- * - `app_owner` (app-scoped admin) and `super_admin` can ONLY moderate `admin`, `moderator`, and `user`
- *   (they can NEVER moderate `owner`, `super_admin`, or `app_owner`).
- * - `admin` can ONLY moderate `moderator` and `user`.
- * - `moderator` can ONLY moderate `user`.
- */
 export function canModerate(moderatorRole: string, targetRole: string): boolean {
   const actor = String(moderatorRole || 'user').toLowerCase()
   const target = String(targetRole || 'user').toLowerCase()
@@ -188,14 +295,6 @@ export function canModerate(moderatorRole: string, targetRole: string): boolean 
   return false
 }
 
-/**
- * Strict role-assignment check for role-change endpoints (users API / Discord /promote & /demote):
- * - Nobody can modify a global `owner`'s role via ordinary role-change endpoints.
- * - Nobody can self-promote or escalate to `owner` via ordinary role-change endpoints.
- * - Only global `owner` can assign `app_owner` or `super_admin`, or modify an existing `app_owner` or `super_admin`.
- * - `app_owner` and `super_admin` can ONLY assign `user`, `moderator`, or `admin` to targets with lower role.
- * - `admin` can ONLY assign `user` or `moderator` to targets with lower role.
- */
 export function canAssignRole(
   actorRole: string,
   currentTargetRole: string,
@@ -250,9 +349,6 @@ export function canAssignRole(
   return { allowed: false, reason: 'Only administrators can change user roles' }
 }
 
-/**
- * Best-effort audit logger for ownership, staff, role-change, and recovery events.
- */
 export async function writeOwnershipAuditLog(
   supabase: any,
   entry: {
@@ -281,12 +377,10 @@ export async function writeOwnershipAuditLog(
       created_at: new Date().toISOString(),
     })
   } catch (err) {
-    // Do not block primary operation if audit table is unavailable during test/pre-migration
     console.warn('ownership_audit_log write skipped:', err)
   }
 }
 
-// Unmasked roles: return actual role in API responses
 export function getDisplayRole(role: string): string {
   return role || 'user'
 }

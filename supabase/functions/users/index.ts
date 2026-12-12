@@ -1,6 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
-import { verifyAdminAccess, getUserRole, canModerate, canAssignRole, resolveEffectiveTargetRole, getDisplayRole, extractAuthToken, STAFF_ROLES, writeOwnershipAuditLog } from '../shared/auth.ts'
+import { verifyAdminAccess, getUserRole, canModerate, canAssignRole, resolveEffectiveTargetRole, getDisplayRole, extractAuthToken, STAFF_ROLES, writeOwnershipAuditLog, normalizeProvider, providerDbVariants, formatProviderIdentity, parseProviderIdentity, isSameProviderIdentity } from '../shared/auth.ts'
 import { verifyClientToken } from '../shared/clientAuth.ts'
 import { getConfig } from '../shared/configCache.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
@@ -62,10 +62,10 @@ serve(async (req) => {
 
     let moderatorRole: string
     if (publicActions.includes(action)) {
-      moderatorRole = await getUserRole(supabase, moderator_id)
+      moderatorRole = await getUserRole(supabase, verifiedUser.provider, moderator_id)
     } else {
       // Moderation actions require admin/moderator access
-      const adminVerification = await verifyAdminAccess(supabase, moderator_id)
+      const adminVerification = await verifyAdminAccess(supabase, verifiedUser.provider, moderator_id)
       if (!adminVerification.valid) {
         return new Response(
           JSON.stringify({ error: adminVerification.reason || 'Insufficient permissions' }),
@@ -373,7 +373,7 @@ async function handleWarnUser(supabase: any, params: any) {
     )
   }
 
-  const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, target_user_id, targetUser.commentum_user_role)
+  const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, target_client_type, target_user_id, targetUser.commentum_user_role)
   if (!canModerate(moderatorRole, effectiveTargetRole)) {
     return new Response(
       JSON.stringify({ error: 'Cannot moderate user with equal or higher role' }),
@@ -465,7 +465,7 @@ async function handleBanUser(supabase: any, params: any) {
     )
   }
 
-  const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, target_user_id, targetUser.commentum_user_role)
+  const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, target_client_type, target_user_id, targetUser.commentum_user_role)
   if (!canModerate(moderatorRole, effectiveTargetRole)) {
     return new Response(
       JSON.stringify({ error: 'Cannot ban user with equal or higher role' }),
@@ -642,7 +642,7 @@ async function handleMuteUser(supabase: any, params: any) {
 
   const userNotes = targetUser.commentum_user_notes || ''
 
-  const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, target_user_id, targetUser.commentum_user_role)
+  const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, target_client_type, target_user_id, targetUser.commentum_user_role)
   if (!canModerate(moderatorRole, effectiveTargetRole)) {
     return new Response(
       JSON.stringify({ error: 'Cannot moderate user with equal or higher role' }),
@@ -1124,16 +1124,26 @@ async function handleRoleChange(supabase: any, params: any) {
     )
   }
 
-  // Prevent self-promotion via role change endpoint
-  if (String(target_user_id).trim() === String(moderator_id).trim()) {
+  const normTargetProvider = normalizeProvider(target_client_type)
+  if (!normTargetProvider) {
+    return new Response(
+      JSON.stringify({ error: 'Valid target_client_type (anilist, mal, or simkl) is required for role changes' }),
+      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    )
+  }
+  const targetIdentity = formatProviderIdentity(normTargetProvider, target_user_id)!
+  const targetVariants = providerDbVariants(normTargetProvider)
+
+  // Prevent self-promotion via role change endpoint (strictly provider-aware)
+  if (isSameProviderIdentity(normTargetProvider, target_user_id, verifiedUser?.provider, moderator_id)) {
     return new Response(
       JSON.stringify({ error: 'You cannot change your own role' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
 
-  // Resolve target's effective role across commentum_users, config, and protected owner IDs
-  const currentTargetRole = await resolveEffectiveTargetRole(supabase, target_user_id)
+  // Resolve target's effective role strictly for (target_client_type, target_user_id)
+  const currentTargetRole = await resolveEffectiveTargetRole(supabase, normTargetProvider, target_user_id)
 
   const check = canAssignRole(moderatorRole, currentTargetRole, requestedRole)
   if (!check.allowed) {
@@ -1143,7 +1153,8 @@ async function handleRoleChange(supabase: any, params: any) {
     )
   }
 
-  // Keys in config table (never touches owner_users through ordinary role change)
+  // Keys in config table (never touches owner_users through ordinary role change;
+  // strictly stores provider-qualified "provider:user_id" entries)
   const ROLE_KEYS: Record<string, string> = {
     'moderator': 'moderator_users',
     'admin': 'admin_users',
@@ -1155,13 +1166,16 @@ async function handleRoleChange(supabase: any, params: any) {
     .from('config')
     .select('key, value')
     .in('key', ['moderator_users', 'admin_users', 'super_admin_users', 'app_owner_users'])
-  
+
   for (const c of (configs || [])) {
     let users: any[] = []
     try { users = JSON.parse(c.value || '[]') } catch { users = [] }
-    const filtered = users.filter((u: any) => String(u) !== String(target_user_id))
+    const filtered = users.filter((u: any) => {
+      const parsed = parseProviderIdentity(u)
+      return !(parsed && parsed.key === targetIdentity)
+    })
     if (c.key === ROLE_KEYS[requestedRole]) {
-      filtered.push(String(target_user_id))
+      filtered.push(targetIdentity)
     }
     await supabase.from('config').update({ value: JSON.stringify(filtered), updated_at: new Date().toISOString() }).eq('key', c.key)
   }
@@ -1169,11 +1183,11 @@ async function handleRoleChange(supabase: any, params: any) {
   await supabase.from('commentum_users').update({
     commentum_user_role: requestedRole,
     updated_at: new Date().toISOString()
-  }).eq('commentum_user_id', String(target_user_id))
+  }).in('commentum_client_type', targetVariants).eq('commentum_user_id', String(target_user_id).trim())
 
   await supabase.from('comments').update({
     user_role: requestedRole
-  }).eq('user_id', String(target_user_id))
+  }).in('client_type', targetVariants).eq('user_id', String(target_user_id).trim())
 
   await writeOwnershipAuditLog(supabase, {
     event_type: 'user_role_changed',

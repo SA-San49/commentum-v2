@@ -31,7 +31,7 @@ owner (Global Owner) > super_admin / app_owner > admin > moderator > user
 - **`app_owner` is NOT equivalent to global `owner`:** `app_owner` never gains global `owner` privileges, cannot assign `owner`/`super_admin`/`app_owner`, cannot modify `owner_users` or sensitive config keys, and cannot moderate or alter global `owner` accounts.
 - **Escalation & Self-Promotion Blocked:** `moderator`, `admin`, `super_admin`, and `app_owner` cannot promote themselves or others to `owner`, `super_admin`, or `app_owner`, and cannot modify, deactivate, demote, or delete equal-or-higher roles.
 - **Global Owner Protection (Defense in Depth):**
-  - Application layer (`shared/auth.ts`): `canModerate()` blocks ordinary moderation (ban/shadowban/mute/warn/delete) against global `owner` from ALL roles, and `resolveEffectiveTargetRole()` always checks `config.owner_users` and protected owner ID `7681631` even if a stale `commentum_users` row says `user`.
+  - Application & SQL layer (`shared/auth.ts`, `shared/configCache.ts`, SQL `get_user_role`): all owner and role resolution is strictly provider-aware (`provider:user_id`), binding protected global ownership exclusively to `anilist:7681631` (never bare numeric IDs across AniList/MAL/SIMKL). `canModerate()` blocks ordinary moderation against global `owner` from ALL roles, and `resolveEffectiveTargetRole(supabase, provider, userId, rowRole)` always enforces provider-scoped checks.
   - Dashboard & API layer (`announcements/router.ts`, `users/index.ts`, `discord/handlers/management.ts`): Prevents demoting, deactivating, unlinking, or deleting the last active global `owner`; immediately revokes active sessions on deactivation, demotion, password reset, or deletion; records privileged changes in `public.ownership_audit_log`.
   - Database layer (`053_hikaru_rls_and_security_hardening.sql`): Triggers `trg_protect_last_dashboard_owner`, `trg_protect_global_owner_config`, and `trg_protect_global_owner_user` enforce last-owner and protected-owner invariants at PostgreSQL level.
 
@@ -99,7 +99,7 @@ Because Supabase credentials (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_REFV2`,
   - `comments`: non-deleted, non-banned, non-shadow-banned comments remain readable.
   - `announcements`: strictly `status = 'published' AND (expires_at IS NULL OR expires_at > NOW())`.
   - `customizations_catalog`: active catalog entries (`is_active = true`).
-  - `user_points`: intentional public read of non-sensitive activity stats (`user_id`, `client_type`, `total_points`, `tier`, `current_streak`, `longest_streak`, `last_activity_date`, `updated_at`) for leaderboards/profiles; writes restricted to `service_role`.
+  - `user_points`: broad table-level `SELECT` is revoked from `PUBLIC`, `anon`, and `authenticated`; column-level `GRANT SELECT` and `public.public_user_points` (`security_invoker = true`) expose ONLY approved public columns (`user_id`, `client_type`, `total_points`, `real_points`, `tier`, `current_streak`, `longest_streak`, `last_activity_date`, `updated_at`). Private RPCs/views (`get_user_points`, `get_user_points_base`, `get_unified_user_record`, `commentum_user_summary`, `is_user_in_role`) are restricted to `service_role`, while `public.get_public_user_points` and `points/privacy.ts` strip all private penalty/moderation/spend/adjustment fields.
 - **Owner & Audit Hardening:** Creates `public.ownership_audit_log`, allows `app_owner` in `dashboard_users.valid_dashboard_role`, clears upstream hardcoded owner `5965508`, non-destructively ensures `7681631` is in `config.owner_users` and `owner` on `('anilist','7681631')`, and installs 3 owner-protection triggers.
 
 ---
@@ -133,8 +133,8 @@ Because Supabase credentials (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_REFV2`,
 
 ## 6. Workflows, CI & Environment Secrets Checklist
 
-- **`.github/workflows/ci.yml` (NEW):** Runs automatically on PRs and pushes with **zero production secrets**: `deno check` on all Edge Functions & shared modules, `deno test` on `supabase/functions/_tests/`, SQL migration uniqueness & hardening checks, and `hikaru-deploy.yml` isolation/injection checks.
-- **`.github/workflows/hikaru-deploy.yml`:** Strictly manual (`workflow_dispatch` only), locked to `zlozrvndksllbijznuho`, declares explicit `permissions: contents: read` and `concurrency:`, passes all inputs through `env:` (zero shell injection).
+- **`.github/workflows/ci.yml` (NEW):** Runs automatically on PRs and pushes with **zero production secrets**: `deno check` on core security/ownership/privacy/router/test modules, `deno cache` on all Edge Function entrypoints, `deno test` on `supabase/functions/_tests/`, SQL migration uniqueness & hardening checks, and `hikaru-deploy.yml` isolation, mutual-exclusion, and injection checks.
+- **`.github/workflows/hikaru-deploy.yml`:** Strictly manual (`workflow_dispatch` only), locked to `zlozrvndksllbijznuho`, declares explicit `permissions: contents: read` and `concurrency:`, passes all inputs through `env:` (zero shell injection), and strictly enforces mutual exclusion between `dry_run_migrations` and `run_migrations` in both the pre-flight shell guard and step `if:` conditions.
 - **Upstream Workflows MUST Stay Disabled:** Confirm `Deployv2.yml`, `selfhosted.yml`, `sync-mappings.yml`, `Migrate.yml`, and `Secrets.yml` remain **disabled** in GitHub Actions UI before configuring any `SUPABASE_*` repository secrets.
 
 ### Required Edge Function & Actions Secrets
@@ -142,8 +142,9 @@ Because Supabase credentials (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_REFV2`,
 |---|---|---|
 | `SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_REFV2`, `SUPABASE_DB_PASSWORD` | GitHub Actions Secrets | Manual deployment via `hikaru-deploy.yml` (`SUPABASE_PROJECT_REFV2` must equal `zlozrvndksllbijznuho`) |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Supabase Edge Functions | Auto-injected by Supabase |
-| `OWNER_RECOVERY_SECRET` | Supabase Edge Function Secret (Recommended) | Dedicated secret for `POST /announcements/auth/owner-recovery` |
-| `DASHBOARD_SETUP_SECRET` / `ADMIN_SECRET` / `ANNOUNCEMENT_API_KEY` | Supabase Edge Function Secrets (Recommended) | Initial dashboard setup, release bot announcements, internal refresh |
+| `DASHBOARD_SETUP_SECRET` | Supabase Edge Function Secret (Required for initial setup) | Dedicated secret for `POST /announcements/auth/setup` (fails closed when unset; never falls back to `ADMIN_SECRET` or service-role key) |
+| `OWNER_RECOVERY_SECRET` | Supabase Edge Function Secret (Required for recovery) | Dedicated secret for `POST /announcements/auth/owner-recovery` (fails closed when unset; never falls back to `ADMIN_SECRET` or service-role key) |
+| `ADMIN_SECRET` / `ANNOUNCEMENT_API_KEY` | Supabase Edge Function Secrets (Recommended) | Release bot announcements and internal maintenance refresh |
 | `SIMKL_CLIENT_ID` | Supabase Edge Function Secret (Optional) | Required only if SIMKL OAuth login/mapping is enabled |
 | `DISCORD_PUBLIC_KEY`, `DISCORD_BOT_TOKEN`, `DISCORD_DEEP_LINK_REDIRECT_URL` | Supabase Edge Function Secrets (Optional) | Discord bot verification and optional redirect button |
 | `DANTOTSU_SYNC_SECRET`, `BACKUP_TOKEN` | Supabase Edge Function Secrets (Optional) | Protected internal endpoints |

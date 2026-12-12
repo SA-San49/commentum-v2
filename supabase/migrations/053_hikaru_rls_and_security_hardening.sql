@@ -77,7 +77,43 @@ CREATE POLICY "Service role full access on user_ad_rewards"
   USING (true)
   WITH CHECK (true);
 
-REVOKE INSERT, UPDATE, DELETE ON public.user_points FROM PUBLIC, anon, authenticated;
+-- Column-level restriction: RLS controls rows, NOT columns.
+-- Revoke broad table-level SELECT on user_points and grant ONLY explicitly approved
+-- public leaderboard/profile columns (excluding points_spent, points_bonus, and any
+-- future internal/penalty columns).
+REVOKE ALL ON public.user_points FROM PUBLIC, anon, authenticated;
+GRANT SELECT (
+  user_id,
+  client_type,
+  total_points,
+  real_points,
+  tier,
+  current_streak,
+  longest_streak,
+  last_activity_date,
+  updated_at
+) ON public.user_points TO anon, authenticated;
+GRANT ALL ON public.user_points TO service_role;
+
+-- Dedicated public read view exposing only approved non-sensitive columns
+-- using security_invoker so caller RLS and column grants remain enforced.
+CREATE OR REPLACE VIEW public.public_user_points
+WITH (security_invoker = true) AS
+SELECT
+  user_id,
+  client_type,
+  total_points,
+  real_points,
+  tier,
+  current_streak,
+  longest_streak,
+  last_activity_date,
+  updated_at
+FROM public.user_points;
+
+REVOKE ALL ON public.public_user_points FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.public_user_points TO anon, authenticated, service_role;
+
 REVOKE ALL ON public.user_point_spends FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.user_ad_rewards FROM PUBLIC, anon, authenticated;
 
@@ -334,6 +370,88 @@ REVOKE ALL ON FUNCTION public.adjust_user_points(TEXT, TEXT, BIGINT, TEXT, TEXT)
 GRANT EXECUTE ON FUNCTION public.adjust_user_points(TEXT, TEXT, BIGINT, TEXT, TEXT) TO service_role;
 ALTER FUNCTION public.adjust_user_points(TEXT, TEXT, BIGINT, TEXT, TEXT) SET search_path = public;
 
+-- Private points/moderation/user-state RPCs & views that expose penalty breakdown,
+-- warning/ban/shadow-ban flags, or raw commentum_users rows (IP addresses, mod notes).
+-- Revoke public EXECUTE/SELECT so PostgREST callers cannot bypass Edge Function auth.
+REVOKE ALL ON FUNCTION public.get_user_points(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_user_points(TEXT, TEXT) TO service_role;
+ALTER FUNCTION public.get_user_points(TEXT, TEXT) SET search_path = public;
+
+REVOKE ALL ON FUNCTION public.get_user_points_base(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_user_points_base(TEXT, TEXT) TO service_role;
+ALTER FUNCTION public.get_user_points_base(TEXT, TEXT) SET search_path = public;
+
+REVOKE ALL ON FUNCTION public.get_unified_user_record(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_unified_user_record(TEXT, TEXT) TO service_role;
+ALTER FUNCTION public.get_unified_user_record(TEXT, TEXT) SET search_path = public;
+
+REVOKE ALL ON FUNCTION public.is_user_in_role(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.is_user_in_role(TEXT, TEXT) TO service_role;
+ALTER FUNCTION public.is_user_in_role(TEXT, TEXT) SET search_path = public;
+
+-- Restrict commentum_user_summary view (exposes ban/shadow-ban/mute/warnings/risk_score)
+REVOKE ALL ON public.commentum_user_summary FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.commentum_user_summary TO service_role;
+ALTER VIEW public.commentum_user_summary SET (security_invoker = true);
+
+-- Lock search_path on remaining public read-only points/leaderboard helpers
+ALTER FUNCTION public.get_user_points_cached(TEXT, TEXT) SET search_path = public;
+ALTER FUNCTION public.get_batch_user_points(TEXT, TEXT[]) SET search_path = public;
+ALTER FUNCTION public.get_batch_user_points_cached(TEXT, TEXT[]) SET search_path = public;
+ALTER FUNCTION public.get_points_leaderboard(TEXT, INTEGER, INTEGER) SET search_path = public;
+ALTER FUNCTION public.get_points_config() SET search_path = public;
+ALTER FUNCTION public.get_role_bonus(TEXT) SET search_path = public;
+
+-- Privacy-safe public points RPC: preserves public tier/points/streaks/positive breakdown
+-- while stripping all private moderation, downvote, warning, spend, and adjustment fields.
+CREATE OR REPLACE FUNCTION public.get_public_user_points(
+  p_client_type TEXT,
+  p_user_id TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_raw JSONB;
+  v_clean_breakdown JSONB;
+  v_clean_stats JSONB;
+  v_result JSONB;
+BEGIN
+  v_raw := public.get_user_points(p_client_type, p_user_id);
+  IF v_raw IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  v_result := v_raw - 'points_spent' - 'points_bonus' - 'adjustments';
+
+  IF v_raw ? 'breakdown' AND jsonb_typeof(v_raw->'breakdown') = 'object' THEN
+    v_clean_breakdown := (v_raw->'breakdown')
+      - 'from_downvotes_received'
+      - 'penalty_warnings'
+      - 'penalty_mod_deletes'
+      - 'penalty_ban'
+      - 'adjustments'
+      - 'points_spent'
+      - 'from_ads';
+    v_result := jsonb_set(v_result, '{breakdown}', v_clean_breakdown, true);
+  END IF;
+
+  IF v_raw ? 'stats' AND jsonb_typeof(v_raw->'stats') = 'object' THEN
+    v_clean_stats := (v_raw->'stats')
+      - 'warnings'
+      - 'downvotes_from_others';
+    v_result := jsonb_set(v_result, '{stats}', v_clean_stats, true);
+  END IF;
+
+  RETURN v_result;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_public_user_points(TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_public_user_points(TEXT, TEXT) TO anon, authenticated, service_role;
+
 -- Moderation & user-state mutation RPCs (previously callable directly via PostgREST by anon!)
 REVOKE ALL ON FUNCTION public.add_user_warning(TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.add_user_warning(TEXT, TEXT, TEXT, TEXT) TO service_role;
@@ -513,19 +631,31 @@ ALTER TABLE public.dashboard_users
   ADD CONSTRAINT valid_dashboard_role
   CHECK (role IN ('owner', 'app_owner', 'super_admin', 'admin', 'moderator'));
 
--- Non-destructively ensure initial Hikaru global owner (AniList user 7681631 / San121w)
--- is present in config.owner_users without removing any other existing global owners.
+-- Non-destructively ensure initial Hikaru global owner (strictly provider-qualified
+-- "anilist:7681631") is present in config.owner_users, migrating any bare "7681631"
+-- entry to "anilist:7681631" so numeric IDs can never collide across providers.
 INSERT INTO public.config (key, value)
 VALUES (
   'owner_users',
-  '["7681631"]'
+  '["anilist:7681631"]'
 )
 ON CONFLICT (key) DO UPDATE
 SET value = (
   CASE
-    WHEN public.config.value IS NULL OR btrim(public.config.value) = '' THEN '["7681631"]'
-    WHEN public.config.value::jsonb @> '["7681631"]'::jsonb THEN public.config.value
-    ELSE (public.config.value::jsonb || '["7681631"]'::jsonb)::text
+    WHEN public.config.value IS NULL OR btrim(public.config.value) = '' THEN '["anilist:7681631"]'
+    ELSE (
+      SELECT COALESCE(
+        jsonb_agg(DISTINCT elem),
+        '["anilist:7681631"]'::jsonb
+      )::text
+      FROM (
+        SELECT CASE WHEN e = '7681631' THEN 'anilist:7681631' ELSE e END AS elem
+        FROM jsonb_array_elements_text(public.config.value::jsonb) AS t(e)
+        WHERE e = '7681631' OR e ~ '^(anilist|mal|simkl):[A-Za-z0-9_-]+$'
+        UNION
+        SELECT 'anilist:7681631' AS elem
+      ) normalized_owners
+    )
   END
 ),
 updated_at = NOW();
@@ -592,7 +722,8 @@ CREATE TRIGGER trg_protect_last_dashboard_owner
   FOR EACH ROW
   EXECUTE FUNCTION public.protect_last_dashboard_owner();
 
--- Trigger 2: Protect config.owner_users from deletion, emptying, or removing protected owner 7681631
+-- Trigger 2: Protect config.owner_users from deletion, emptying, unqualified IDs,
+-- or removing protected global owner anilist:7681631
 CREATE OR REPLACE FUNCTION public.protect_global_owner_config()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -600,6 +731,7 @@ SET search_path = public
 AS $$
 DECLARE
   v_parsed JSONB;
+  v_entry TEXT;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     IF OLD.key = 'owner_users' THEN
@@ -617,14 +749,123 @@ BEGIN
     IF jsonb_typeof(v_parsed) <> 'array' OR jsonb_array_length(v_parsed) = 0 THEN
       RAISE EXCEPTION 'owner_users must be a non-empty JSON array';
     END IF;
-    IF NOT (v_parsed @> '["7681631"]'::jsonb) THEN
-      RAISE EXCEPTION 'Cannot remove protected global owner 7681631 from owner_users';
+    FOR v_entry IN SELECT jsonb_array_elements_text(v_parsed) LOOP
+      IF v_entry !~ '^(anilist|mal|simkl):[A-Za-z0-9_-]+$' THEN
+        RAISE EXCEPTION 'owner_users entries must be provider-qualified (provider:user_id), got: %', v_entry;
+      END IF;
+    END LOOP;
+    IF NOT (v_parsed @> '["anilist:7681631"]'::jsonb) THEN
+      RAISE EXCEPTION 'Cannot remove protected global owner anilist:7681631 from owner_users';
     END IF;
   END IF;
 
   RETURN NEW;
 END;
 $$;
+
+-- Provider-aware get_user_role(): resolves role strictly for (normalized_provider, user_id).
+-- Never matches bare numeric IDs across providers (prevents MAL/SIMKL ID collision with AniList).
+CREATE OR REPLACE FUNCTION public.get_user_role(
+  p_client_type TEXT,
+  p_user_id TEXT
+)
+RETURNS TEXT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_norm TEXT;
+  v_uid TEXT;
+  v_identity TEXT;
+  v_best_rank INTEGER := 0;
+  v_row_role TEXT;
+  v_row_rank INTEGER;
+  v_cfg_val TEXT;
+  v_cfg_json JSONB;
+  v_role_name TEXT;
+  v_cfg_key TEXT;
+  v_rank INTEGER;
+BEGIN
+  v_norm := LOWER(TRIM(COALESCE(p_client_type, '')));
+  IF v_norm = 'myanimelist' THEN
+    v_norm := 'mal';
+  END IF;
+  v_uid := TRIM(COALESCE(p_user_id, ''));
+
+  -- Fail closed on missing/unknown provider or blank user_id
+  IF v_norm NOT IN ('anilist', 'mal', 'simkl') OR v_uid = '' THEN
+    RETURN 'user';
+  END IF;
+
+  v_identity := v_norm || ':' || v_uid;
+
+  -- Protected global owner is strictly bound to anilist:7681631
+  IF v_identity = 'anilist:7681631' THEN
+    RETURN 'owner';
+  END IF;
+
+  -- 1. Provider-scoped lookup in commentum_users
+  FOR v_row_role IN
+    SELECT LOWER(COALESCE(commentum_user_role, 'user'))
+    FROM public.commentum_users
+    WHERE commentum_user_id = v_uid
+      AND (
+        commentum_client_type = v_norm
+        OR (v_norm = 'mal' AND commentum_client_type = 'myanimelist')
+      )
+  LOOP
+    v_row_rank := CASE v_row_role
+      WHEN 'owner' THEN 5
+      WHEN 'app_owner' THEN 4
+      WHEN 'super_admin' THEN 3
+      WHEN 'admin' THEN 2
+      WHEN 'moderator' THEN 1
+      ELSE 0
+    END;
+    IF v_row_rank > v_best_rank THEN
+      v_best_rank := v_row_rank;
+    END IF;
+  END LOOP;
+
+  -- 2. Provider-qualified config lookup (strictly matches "provider:user_id" only)
+  FOR v_cfg_key, v_role_name, v_rank IN
+    VALUES
+      ('owner_users', 'owner', 5),
+      ('app_owner_users', 'app_owner', 4),
+      ('super_admin_users', 'super_admin', 3),
+      ('admin_users', 'admin', 2),
+      ('moderator_users', 'moderator', 1)
+  LOOP
+    IF v_rank <= v_best_rank THEN
+      CONTINUE;
+    END IF;
+    SELECT value INTO v_cfg_val FROM public.config WHERE key = v_cfg_key;
+    IF v_cfg_val IS NOT NULL AND btrim(v_cfg_val) <> '' THEN
+      BEGIN
+        v_cfg_json := v_cfg_val::jsonb;
+        IF jsonb_typeof(v_cfg_json) = 'array' AND (v_cfg_json @> to_jsonb(ARRAY[v_identity])) THEN
+          v_best_rank := v_rank;
+        END IF;
+      EXCEPTION WHEN OTHERS THEN
+        NULL;
+      END;
+    END IF;
+  END LOOP;
+
+  RETURN CASE v_best_rank
+    WHEN 5 THEN 'owner'
+    WHEN 4 THEN 'app_owner'
+    WHEN 3 THEN 'super_admin'
+    WHEN 2 THEN 'admin'
+    WHEN 1 THEN 'moderator'
+    ELSE 'user'
+  END;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_user_role(TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_user_role(TEXT, TEXT) TO anon, authenticated, service_role;
 
 DROP TRIGGER IF EXISTS trg_protect_global_owner_config ON public.config;
 CREATE TRIGGER trg_protect_global_owner_config

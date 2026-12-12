@@ -1,6 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
-import { verifyAdminAccess, getDisplayRole, extractAuthToken, canModerate, resolveEffectiveTargetRole } from '../shared/auth.ts'
+import { verifyAdminAccess, getDisplayRole, extractAuthToken, canModerate, resolveEffectiveTargetRole, isSameProviderIdentity } from '../shared/auth.ts'
 import { verifyClientToken } from '../shared/clientAuth.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
 import { queueFcmNotification } from '../shared/fcmNotifications.ts'
@@ -95,7 +95,7 @@ serve(async (req) => {
           )
         }
 
-        const adminVerification = await verifyAdminAccess(supabase, moderator_id)
+        const adminVerification = await verifyAdminAccess(supabase, verifiedUser.provider, moderator_id)
         if (!adminVerification.valid) {
           return new Response(
             JSON.stringify({ error: adminVerification.reason || 'Insufficient permissions' }),
@@ -127,7 +127,7 @@ serve(async (req) => {
 
         const queueModeratorId = queueVerifiedUser.provider_user_id
 
-        const queueAdminVerification = await verifyAdminAccess(supabase, queueModeratorId)
+        const queueAdminVerification = await verifyAdminAccess(supabase, queueVerifiedUser.provider, queueModeratorId)
         if (!queueAdminVerification.valid) {
           return new Response(
             JSON.stringify({ error: queueAdminVerification.reason || 'Insufficient permissions' }),
@@ -430,8 +430,8 @@ async function handleResolveReport(supabase: any, params: any) {
     )
   }
 
-  if (delete_comment && String(fullComment.user_id) !== String(moderator_id)) {
-    const authorRole = await resolveEffectiveTargetRole(supabase, fullComment.user_id, fullComment.user_role)
+  if (delete_comment && !isSameProviderIdentity(fullComment.client_type, fullComment.user_id, verifiedUser?.provider, moderator_id)) {
+    const authorRole = await resolveEffectiveTargetRole(supabase, fullComment.client_type, fullComment.user_id, fullComment.user_role)
     if (!canModerate(moderatorRole, authorRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot delete a comment authored by a user with equal or higher role' }),

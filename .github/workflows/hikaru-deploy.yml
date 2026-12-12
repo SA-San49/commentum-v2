@@ -7,6 +7,7 @@ name: Hikaru Supabase Deployment (Manual Only)
 #
 # Never runs automatically on push. Edge Functions, dry-run checks, and SQL
 # migrations all require explicit manual workflow_dispatch approval.
+# dry_run_migrations and run_migrations are strictly mutually exclusive.
 
 on:
   workflow_dispatch:
@@ -17,12 +18,12 @@ on:
         type: boolean
         default: false
       dry_run_migrations:
-        description: "Validate SQL migrations with supabase db push --dry-run (no DB writes)"
+        description: "Validate SQL migrations with supabase db push --dry-run (no DB writes; mutually exclusive with run_migrations)"
         required: true
         type: boolean
         default: false
       run_migrations:
-        description: "Push SQL migrations to hikaru-commentum (inspect & dry-run first!)"
+        description: "Push SQL migrations to hikaru-commentum (inspect & dry-run first; mutually exclusive with dry_run_migrations)"
         required: true
         type: boolean
         default: false
@@ -53,6 +54,11 @@ jobs:
           DRY_RUN_MIGRATIONS: ${{ inputs.dry_run_migrations }}
           RUN_MIGRATIONS: ${{ inputs.run_migrations }}
         run: |
+          # Reject mutually exclusive migration flags BEFORE any checkout, CLI setup, or migration step
+          if [ "$DRY_RUN_MIGRATIONS" = "true" ] && [ "$RUN_MIGRATIONS" = "true" ]; then
+            echo "Deployment aborted: dry_run_migrations and run_migrations are mutually exclusive. Select only one."
+            exit 1
+          fi
           EXPECTED_REF="zlozrvndksllbijznuho"
           if [ "$CONFIRM_TARGET_REF" != "$EXPECTED_REF" ]; then
             echo "Deployment aborted: confirm_target_ref must match $EXPECTED_REF (hikaru-commentum)."
@@ -102,22 +108,34 @@ jobs:
           echo "Migration prefix check passed (no duplicate prefixes)."
 
       - name: Dry-run Database Migrations
-        if: inputs.dry_run_migrations == true
+        if: inputs.dry_run_migrations == true && inputs.run_migrations != true
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REFV2 }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          DRY_RUN_MIGRATIONS: ${{ inputs.dry_run_migrations }}
+          RUN_MIGRATIONS: ${{ inputs.run_migrations }}
         run: |
+          if [ "$RUN_MIGRATIONS" = "true" ]; then
+            echo "Aborting: run_migrations cannot be combined with dry_run_migrations."
+            exit 1
+          fi
           supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
           supabase db push --dry-run
 
       - name: Apply Database Migrations
-        if: inputs.run_migrations == true
+        if: inputs.run_migrations == true && inputs.dry_run_migrations != true
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REFV2 }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          DRY_RUN_MIGRATIONS: ${{ inputs.dry_run_migrations }}
+          RUN_MIGRATIONS: ${{ inputs.run_migrations }}
         run: |
+          if [ "$DRY_RUN_MIGRATIONS" = "true" ] || [ "$RUN_MIGRATIONS" != "true" ]; then
+            echo "Aborting: refusing to apply migrations when dry_run_migrations is enabled or run_migrations is not true."
+            exit 1
+          fi
           supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
           supabase db push
 

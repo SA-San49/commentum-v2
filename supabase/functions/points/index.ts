@@ -1,6 +1,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
-import { getUserRole, verifyAdminAccess, extractAuthToken, isAuthorizedSecretRequest, STAFF_ROLES } from '../shared/auth.ts'
+import { getUserRole, verifyAdminAccess, extractAuthToken, isAuthorizedSecretRequest, isSameProviderIdentity, STAFF_ROLES } from '../shared/auth.ts'
+import { sanitizePublicUserPointsData } from './privacy.ts'
 import { verifyClientToken, normalizeClientType } from '../shared/clientAuth.ts'
 import { resolveUserBadges } from '../shared/badges.ts'
 import { getConfig, getConfigs } from '../shared/configCache.ts'
@@ -72,8 +73,9 @@ serve(async (req) => {
             )
           }
           const requestedTarget = target_user_id || user_info?.user_id
-          if (requestedTarget && String(requestedTarget) !== verifiedUser.provider_user_id) {
-            const adminCheck = await verifyAdminAccess(supabase, verifiedUser.provider_user_id)
+          const requestedTargetProvider = target_client_type || authClientType
+          if (requestedTarget && !isSameProviderIdentity(requestedTargetProvider, requestedTarget, verifiedUser.provider, verifiedUser.provider_user_id)) {
+            const adminCheck = await verifyAdminAccess(supabase, verifiedUser.provider, verifiedUser.provider_user_id)
             if (!adminCheck.valid) {
               return new Response(
                 JSON.stringify({ error: 'Forbidden: cannot refresh another user without staff role' }),
@@ -109,7 +111,7 @@ serve(async (req) => {
               { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
             )
           }
-          const adminCheck = await verifyAdminAccess(supabase, verifiedUser.provider_user_id)
+          const adminCheck = await verifyAdminAccess(supabase, verifiedUser.provider, verifiedUser.provider_user_id)
           if (!adminCheck.valid) {
             return new Response(
               JSON.stringify({ error: adminCheck.reason || 'Insufficient permissions' }),
@@ -274,28 +276,23 @@ async function handleGetUserPoints(supabase: any, req: Request, body: any, param
     const verifiedRequester = await verifyClientToken(authClientType, authToken)
     if (verifiedRequester) {
       const normalizedAuthClient = normalizeClientType(authClientType)
-      const isVerifiedSelf =
-        verifiedRequester.provider_user_id === String(query_user_id) &&
-        normalizedAuthClient === query_client_type
+      const isVerifiedSelf = isSameProviderIdentity(
+        verifiedRequester.provider,
+        verifiedRequester.provider_user_id,
+        query_client_type,
+        query_user_id
+      )
       if (isVerifiedSelf) {
         canSeeFullBreakdown = true
       } else {
-        const requesterRole = await getUserRole(supabase, verifiedRequester.provider_user_id)
+        const requesterRole = await getUserRole(supabase, verifiedRequester.provider, verifiedRequester.provider_user_id)
         canSeeFullBreakdown = STAFF_ROLES.includes(requesterRole as any)
       }
     }
   }
 
-  // Strip negative breakdown if requester can't see it
-  let responseData = { ...data }
-  if (!canSeeFullBreakdown && responseData.breakdown) {
-    const breakdown = { ...responseData.breakdown }
-    delete breakdown.from_downvotes_received
-    delete breakdown.penalty_warnings
-    delete breakdown.penalty_mod_deletes
-    delete breakdown.penalty_ban
-    responseData.breakdown = breakdown
-  }
+  // Strip all private moderation, penalty, spend, and manual adjustment fields unless verified self or staff
+  const responseData = canSeeFullBreakdown ? { ...data } : sanitizePublicUserPointsData(data)
 
   const isOwnerType = responseData.role === 'owner' || responseData.role === 'app_owner' || responseData.is_infinite === true
   if (isOwnerType) {
