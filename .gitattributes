@@ -1,4 +1,8 @@
 # Protect Hikaru-isolated files during upstream merges
 hikaru/** merge=ours
+supabase/functions/shared/hikaruConfig.ts merge=ours
+supabase/migrations/053_hikaru_rls_and_security_hardening.sql merge=ours
 .github/workflows/upstream-sync.yml merge=ours
 .github/workflows/hikaru-deploy.yml merge=ours
+.github/workflows/ci.yml merge=ours
+supabase/functions/_tests/** merge=ours

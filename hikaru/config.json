@@ -3,7 +3,13 @@
     "name": "Hikaru",
     "id": "hikaru",
     "platform": "android",
-    "deepLinkScheme": "hikaru://"
+    "deepLinkScheme": "hikaru://",
+    "allowedAnnouncementAppIds": [
+      "hikaru",
+      "anymex",
+      "shonenx",
+      "animestream"
+    ]
   },
   "upstream": {
     "repository": "commentum/commentum-v2",
@@ -20,5 +26,34 @@
       "SUPABASE_PROJECT_REFV2",
       "SUPABASE_DB_PASSWORD"
     ]
+  },
+  "hardening": {
+    "migrationPrefixRenames": {
+      "025_expand_notification_preferences.sql": "0250_expand_notification_preferences.sql",
+      "025_dantotsu_mod_tokens.sql": "0251_dantotsu_mod_tokens.sql",
+      "031_drop_comments_media_type_check.sql": "0310_drop_comments_media_type_check.sql",
+      "031_user_points_leaderboard_rank.sql": "0311_user_points_leaderboard_rank.sql",
+      "033_sync_user_role_to_comments.sql": "0330_sync_user_role_to_comments.sql",
+      "033_decorations_enabled_flag.sql": "0331_decorations_enabled_flag.sql",
+      "035_customizations_catalog.sql": "0350_customizations_catalog.sql",
+      "035_seed_customizations.sql": "0351_seed_customizations.sql"
+    },
+    "additiveHardeningMigration": "supabase/migrations/053_hikaru_rls_and_security_hardening.sql",
+    "sharedConfigModule": "supabase/functions/shared/hikaruConfig.ts"
+  },
+  "ownership": {
+    "initialGlobalOwner": {
+      "dashboardUsername": "hikaru",
+      "displayName": "Hikaru",
+      "role": "owner",
+      "linkedProvider": "anilist",
+      "linkedProviderUserId": "7681631",
+      "linkedProviderUsername": "San121w"
+    },
+    "protectedOwnerIdentities": [
+      "anilist:7681631"
+    ],
+    "recoveryEndpoint": "POST /functions/v1/announcements/auth/owner-recovery",
+    "scopeNote": "Application-level Commentum ownership only; separate from Supabase, GitHub, and OAuth provider account ownership."
   }
 }

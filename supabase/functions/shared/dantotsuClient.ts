@@ -628,7 +628,7 @@ async function reconcileMappedComments(
       // Comments born on our side are pushed to Dantotsu wrapped in ||...||
       // when spoiler-tagged — unwrap before diffing so the wrap itself
       // doesn't register as a Dantotsu-side edit.
-      if (originMap?.get(p.danId) === 'anymex' && /^\|\|[\s\S]*\|\|$/.test(danContent)) {
+      if ((originMap?.get(p.danId) === 'hikaru' || originMap?.get(p.danId) === 'anymex') && /^\|\|[\s\S]*\|\|$/.test(danContent)) {
         danContent = danContent.slice(2, -2).trim()
       }
       const ourContent = typeof ours.content === 'string' ? ours.content.trim() : ''

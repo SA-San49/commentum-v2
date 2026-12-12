@@ -1,0 +1,163 @@
+name: Commentum v2 CI (Security, Types, Tests & Migrations)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, "hikaru/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  edge-functions-typecheck-and-test:
+    name: Deno Check & Security Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Strict Typecheck Core Security, Ownership & Router Modules
+        run: |
+          set -euo pipefail
+          for f in \
+            supabase/functions/shared/hikaruConfig.ts \
+            supabase/functions/shared/clientAuth.ts \
+            supabase/functions/shared/configCache.ts \
+            supabase/functions/shared/auth.ts \
+            supabase/functions/points/privacy.ts \
+            supabase/functions/announcements/staffAuth.ts \
+            supabase/functions/announcements/dashboard.ts \
+            supabase/functions/announcements/router.ts \
+            supabase/functions/_tests/security_and_ownership.test.ts; do
+            echo "Typechecking $f"
+            deno check "$f"
+          done
+
+      - name: Verify All Edge Function Entrypoints Parse & Resolve
+        run: |
+          set -euo pipefail
+          for f in supabase/functions/*/index.ts; do
+            echo "Resolving $f"
+            deno cache "$f"
+          done
+
+      - name: Run Automated Security & Ownership Tests (Deno)
+        run: |
+          deno test --allow-env --allow-read --allow-run=bash supabase/functions/_tests/
+
+  migrations-and-workflow-audit:
+    name: SQL Migrations & Workflow Safety Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify SQL migration prefix uniqueness & security invariants
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          mig_dir = Path("supabase/migrations")
+          files = sorted(mig_dir.glob("*.sql"))
+          assert len(files) >= 50, f"Unexpected migration count: {len(files)}"
+
+          prefixes = [f.name.split("_", 1)[0] for f in files]
+          dupes = sorted({p for p in prefixes if prefixes.count(p) > 1})
+          assert not dupes, f"Duplicate migration prefixes found: {dupes}"
+
+          s350 = (mig_dir / "0350_customizations_catalog.sql").read_text()
+          assert 'DROP POLICY IF EXISTS "Allow public read for active customizations"' in s350
+          assert 'DROP POLICY IF EXISTS "Allow service_role full management on customizations"' in s350
+
+          s053 = (mig_dir / "053_hikaru_rls_and_security_hardening.sql").read_text()
+          for required in [
+              'DROP POLICY IF EXISTS "System can manage discord notifications"',
+              'DROP POLICY IF EXISTS "Anyone can read commentum users"',
+              'REVOKE ALL ON FUNCTION public.ban_commentum_user',
+              'REVOKE ALL ON FUNCTION public.add_user_warning',
+              'REVOKE ALL ON FUNCTION public.mute_commentum_user',
+              'REVOKE ALL ON FUNCTION public.spend_points_once',
+              'REVOKE ALL ON FUNCTION public.adjust_user_points',
+              'REVOKE ALL ON FUNCTION public.check_user_restrictions',
+              'CREATE TABLE IF NOT EXISTS public.ownership_audit_log',
+              'trg_protect_last_dashboard_owner',
+              'trg_protect_global_owner_config',
+              'trg_protect_global_owner_user',
+              'REVOKE ALL ON public.user_points FROM PUBLIC, anon, authenticated;',
+              'GRANT SELECT (',
+              'CREATE OR REPLACE VIEW public.public_user_points',
+              'REVOKE ALL ON FUNCTION public.get_user_points(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
+              'REVOKE ALL ON FUNCTION public.get_user_points_base(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
+              'REVOKE ALL ON FUNCTION public.get_user_points_cached(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
+              'REVOKE ALL ON FUNCTION public.get_unified_user_record(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
+              'REVOKE ALL ON public.commentum_user_summary FROM PUBLIC, anon, authenticated;',
+              'CREATE OR REPLACE FUNCTION public.get_public_user_points(',
+              'CREATE OR REPLACE FUNCTION public.get_user_role(',
+              '["anilist:7681631"]',
+              'REVOKE ALL ON public.comments FROM PUBLIC, anon, authenticated;',
+              'ON public.comments TO anon, authenticated;',
+              'REVOKE ALL ON public.media_id_map FROM PUBLIC, anon, authenticated;',
+              'REVOKE ALL ON public.rate_limits FROM PUBLIC, anon, authenticated;',
+          ]:
+              assert required in s053, f"Missing required hardening SQL in 053: {required}"
+
+          router_src = Path("supabase/functions/announcements/router.ts").read_text()
+          verify_start = router_src.index("async function verifyAdmin(")
+          verify_block = router_src[verify_start:verify_start + 3500]
+          assert "SUPABASE_SERVICE_ROLE_KEY" not in verify_block, (
+              "verifyAdmin() must never read or accept SUPABASE_SERVICE_ROLE_KEY"
+          )
+
+          print(f"OK: {len(files)} migrations verified (0 duplicate prefixes, hardening invariants intact)")
+          PY
+
+      - name: Verify deployment workflow isolation & injection safety
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          wf = Path(".github/workflows/hikaru-deploy.yml").read_text()
+          assert "workflow_dispatch:" in wf, "hikaru-deploy.yml must be manual-only"
+          assert not re.search(r"^\s*push\s*:", wf, re.M), "hikaru-deploy.yml must not auto-trigger on push"
+          assert 'EXPECTED_REF="zlozrvndksllbijznuho"' in wf, "Expected Hikaru project ref missing"
+          assert "permissions:" in wf, "hikaru-deploy.yml must declare explicit permissions"
+
+          # Ensure no inputs.* or github.event.inputs.* interpolation inside run: blocks
+          in_run = False
+          run_indent = 0
+          for lineno, line in enumerate(wf.splitlines(), 1):
+              m = re.match(r"^(\s*)run:\s*\|?", line)
+              if m:
+                  in_run = True
+                  run_indent = len(m.group(1))
+                  if chr(36) + "{{" in line and ("inputs." in line or "github.event.inputs." in line):
+                      raise AssertionError(f"Unsafe input interpolation in run: at line {lineno}")
+                  continue
+              if in_run:
+                  if line.strip() == "":
+                      continue
+                  indent = len(line) - len(line.lstrip())
+                  if indent <= run_indent:
+                      in_run = False
+                  elif chr(36) + "{{" in line and ("inputs." in line or "github.event.inputs." in line):
+                      raise AssertionError(f"Unsafe input interpolation in run: block at line {lineno}")
+
+          # Verify dry_run_migrations and run_migrations are strictly mutually exclusive
+          assert 'if [ "$DRY_RUN_MIGRATIONS" = "true" ] && [ "$RUN_MIGRATIONS" = "true" ]; then' in wf, "Missing shell mutual exclusion guard"
+          assert 'if: inputs.dry_run_migrations == true && inputs.run_migrations != true' in wf, "Missing dry-run step mutual exclusion condition"
+          assert 'if: inputs.run_migrations == true && inputs.dry_run_migrations != true' in wf, "Missing apply step mutual exclusion condition"
+
+          print("OK: hikaru-deploy.yml isolation, mutual exclusion & input injection checks passed")
+          PY

@@ -1,13 +1,13 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
-import { verifyAdminAccess, getUserRole, canModerate, getDisplayRole } from '../shared/auth.ts'
+import { verifyAdminAccess, getUserRole, canModerate, canAssignRole, resolveEffectiveTargetRole, getDisplayRole, extractAuthToken, STAFF_ROLES, writeOwnershipAuditLog, normalizeProvider, providerDbVariants, formatProviderIdentity, parseProviderIdentity, isSameProviderIdentity } from '../shared/auth.ts'
 import { verifyClientToken } from '../shared/clientAuth.ts'
 import { getConfig } from '../shared/configCache.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
 serve(async (req) => {
@@ -21,13 +21,15 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     )
 
-    const { 
-      action, client_type, access_token, target_user_id, target_client_type, 
-      reason, notes, duration, role, new_role, banned, muted, shadow_banned, shadow_ban, 
+    const reqBody = await req.json()
+    const {
+      action, client_type, target_user_id, target_client_type,
+      reason, notes, duration, role, new_role, banned, muted, shadow_banned, shadow_ban,
       page, limit, username, delete_comment_id, delete_all_comments,
       avatar_decoration, banner_url, banner_theme, nameplate_theme, profile_effect_url,
       target_access_token, service_to_unlink, user_ids, customization_id
-    } = await req.json()
+    } = reqBody
+    const access_token = extractAuthToken(req, reqBody)
 
     // All user management actions require token authentication
     if (!client_type || !access_token) {
@@ -60,14 +62,14 @@ serve(async (req) => {
 
     let moderatorRole: string
     if (publicActions.includes(action)) {
-      moderatorRole = await getUserRole(supabase, moderator_id)
+      moderatorRole = await getUserRole(supabase, verifiedUser.provider, moderator_id)
     } else {
       // Moderation actions require admin/moderator access
-      const adminVerification = await verifyAdminAccess(supabase, moderator_id)
+      const adminVerification = await verifyAdminAccess(supabase, verifiedUser.provider, moderator_id)
       if (!adminVerification.valid) {
         return new Response(
           JSON.stringify({ error: adminVerification.reason || 'Insufficient permissions' }),
-          { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
       moderatorRole = adminVerification.role
@@ -248,6 +250,7 @@ async function handleGetUserInfo(supabase: any, params: any) {
   // Global decorations kill-switch (Discord /config decorations_enabled).
   const _decoFlag = await getConfig(supabase, 'decorations_enabled')
   const decorationsEnabled = _decoFlag !== false && _decoFlag !== 'false'
+  const isStaffCaller = (STAFF_ROLES as readonly string[]).includes(moderatorRole)
   const enrichedUsers = (data || []).map((u: any) => {
     const isBanned = u.commentum_user_banned && (u.commentum_user_banned_until === null || new Date(u.commentum_user_banned_until) > now)
     const isMuted = u.commentum_user_muted && (u.commentum_user_muted_until === null || new Date(u.commentum_user_muted_until) > now)
@@ -259,29 +262,33 @@ async function handleGetUserInfo(supabase: any, params: any) {
       avatar: u.commentum_user_avatar,
       role: getDisplayRole(u.commentum_user_role),
       banned: isBanned,
-      banned_until: u.commentum_user_banned_until,
+      banned_until: isStaffCaller ? u.commentum_user_banned_until : null,
       muted: isMuted,
-      muted_until: u.commentum_user_muted_until,
-      shadow_banned: isShadowBanned,
-      shadow_banned_until: u.commentum_user_shadow_banned_until,
-      warnings: u.commentum_user_warnings,
-      notes: u.commentum_user_notes,
+      muted_until: isStaffCaller ? u.commentum_user_muted_until : null,
+      ...(isStaffCaller ? {
+        shadow_banned: isShadowBanned,
+        shadow_banned_until: u.commentum_user_shadow_banned_until,
+        warnings: u.commentum_user_warnings,
+        notes: u.commentum_user_notes,
+      } : {}),
       client_type: u.commentum_client_type,
       created_at: u.commentum_created_at || u.created_at,
       updated_at: u.commentum_updated_at || u.updated_at,
-      // Keep original fields for backwards compatibility
+      // Keep original fields for backwards compatibility (private moderation notes/shadow_ban restricted to staff)
       commentum_user_id: u.commentum_user_id,
       commentum_username: u.commentum_username,
       commentum_user_avatar: u.commentum_user_avatar,
       commentum_user_role: getDisplayRole(u.commentum_user_role),
       commentum_user_banned: isBanned,
-      commentum_user_banned_until: u.commentum_user_banned_until,
+      commentum_user_banned_until: isStaffCaller ? u.commentum_user_banned_until : null,
       commentum_user_muted: isMuted,
-      commentum_user_muted_until: u.commentum_user_muted_until,
-      commentum_user_shadow_banned: isShadowBanned,
-      commentum_user_shadow_banned_until: u.commentum_user_shadow_banned_until,
-      commentum_user_warnings: u.commentum_user_warnings,
-      commentum_user_notes: u.commentum_user_notes,
+      commentum_user_muted_until: isStaffCaller ? u.commentum_user_muted_until : null,
+      ...(isStaffCaller ? {
+        commentum_user_shadow_banned: isShadowBanned,
+        commentum_user_shadow_banned_until: u.commentum_user_shadow_banned_until,
+        commentum_user_warnings: u.commentum_user_warnings,
+        commentum_user_notes: u.commentum_user_notes,
+      } : {}),
       commentum_client_type: u.commentum_client_type,
       avatar_decoration: decorationsEnabled ? (u.avatar_decoration || null) : null,
       banner_url: u.banner_url || null,
@@ -366,7 +373,8 @@ async function handleWarnUser(supabase: any, params: any) {
     )
   }
 
-  if (!canModerate(moderatorRole, targetUser.commentum_user_role)) {
+  const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, target_client_type, target_user_id, targetUser.commentum_user_role)
+  if (!canModerate(moderatorRole, effectiveTargetRole)) {
     return new Response(
       JSON.stringify({ error: 'Cannot moderate user with equal or higher role' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -384,7 +392,7 @@ async function handleWarnUser(supabase: any, params: any) {
 
   if (error) throw error
 
-  // If delete_comment_id is specified, delete comment and resolve its reports
+  // If delete_comment_id is specified, delete ONLY if it belongs to the moderated target identity
   if (delete_comment_id) {
     await supabase.from('comments').update({
       deleted: true,
@@ -395,7 +403,10 @@ async function handleWarnUser(supabase: any, params: any) {
       moderated_at: new Date().toISOString(),
       moderated_by: moderator_id,
       moderation_action: 'mod_warn_delete'
-    }).eq('id', delete_comment_id)
+    })
+      .eq('id', delete_comment_id)
+      .eq('user_id', String(target_user_id))
+      .in('client_type', providerDbVariants(target_client_type))
   }
 
   return new Response(
@@ -435,7 +446,7 @@ async function handleBanUser(supabase: any, params: any) {
   }
 
   // Only admin and super_admin can ban
-  if (!['admin', 'super_admin', 'owner'].includes(moderatorRole)) {
+  if (!['admin', 'super_admin', 'app_owner', 'owner'].includes(moderatorRole)) {
     return new Response(
       JSON.stringify({ error: 'Admin permissions required to ban users' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -457,7 +468,8 @@ async function handleBanUser(supabase: any, params: any) {
     )
   }
 
-  if (!canModerate(moderatorRole, targetUser.commentum_user_role)) {
+  const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, target_client_type, target_user_id, targetUser.commentum_user_role)
+  if (!canModerate(moderatorRole, effectiveTargetRole)) {
     return new Response(
       JSON.stringify({ error: 'Cannot ban user with equal or higher role' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -478,7 +490,7 @@ async function handleBanUser(supabase: any, params: any) {
 
   if (error) throw error
 
-  // If delete_comment_id is specified, delete comment and resolve its reports
+  // If delete_comment_id is specified, delete ONLY if it belongs to the moderated target identity
   if (delete_comment_id) {
     await supabase.from('comments').update({
       deleted: true,
@@ -489,10 +501,13 @@ async function handleBanUser(supabase: any, params: any) {
       moderated_at: new Date().toISOString(),
       moderated_by: moderator_id,
       moderation_action: 'mod_ban_delete'
-    }).eq('id', delete_comment_id)
+    })
+      .eq('id', delete_comment_id)
+      .eq('user_id', String(target_user_id))
+      .in('client_type', providerDbVariants(target_client_type))
   }
 
-  // If delete_all_comments is true, delete all comments from this user
+  // If delete_all_comments is true, delete ONLY comments belonging to this provider + user_id
   if (delete_all_comments) {
     await supabase.from('comments').update({
       deleted: true,
@@ -503,7 +518,9 @@ async function handleBanUser(supabase: any, params: any) {
       moderated_at: new Date().toISOString(),
       moderated_by: moderator_id,
       moderation_action: 'mod_ban_delete_all'
-    }).eq('user_id', String(target_user_id))
+    })
+      .eq('user_id', String(target_user_id))
+      .in('client_type', providerDbVariants(target_client_type))
   }
 
   const durationText = durationHours ? `${durationHours} hours` : 'Permanent'
@@ -544,7 +561,7 @@ async function handleUnbanUser(supabase: any, params: any) {
   }
 
   // Only admin and super_admin can unban
-  if (!['admin', 'super_admin', 'owner'].includes(moderatorRole)) {
+  if (!['admin', 'super_admin', 'app_owner', 'owner'].includes(moderatorRole)) {
     return new Response(
       JSON.stringify({ error: 'Admin permissions required to unban users' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -633,7 +650,8 @@ async function handleMuteUser(supabase: any, params: any) {
 
   const userNotes = targetUser.commentum_user_notes || ''
 
-  if (!canModerate(moderatorRole, targetUser.commentum_user_role)) {
+  const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, target_client_type, target_user_id, targetUser.commentum_user_role)
+  if (!canModerate(moderatorRole, effectiveTargetRole)) {
     return new Response(
       JSON.stringify({ error: 'Cannot moderate user with equal or higher role' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -664,7 +682,7 @@ async function handleMuteUser(supabase: any, params: any) {
 
   if (error) throw error
  
-  // If delete_comment_id is specified, delete comment and resolve its reports
+  // If delete_comment_id is specified, delete ONLY if it belongs to the moderated target identity
   if (delete_comment_id) {
     await supabase.from('comments').update({
       deleted: true,
@@ -675,7 +693,10 @@ async function handleMuteUser(supabase: any, params: any) {
       moderated_at: new Date().toISOString(),
       moderated_by: moderator_id,
       moderation_action: 'mod_mute_delete'
-    }).eq('id', delete_comment_id)
+    })
+      .eq('id', delete_comment_id)
+      .eq('user_id', String(target_user_id))
+      .in('client_type', providerDbVariants(target_client_type))
   }
 
   // Queue Discord notification for user mute in background
@@ -1099,7 +1120,14 @@ async function handleRoleChange(supabase: any, params: any) {
   const { target_user_id, target_client_type, moderator_id, moderatorRole, verifiedUser, role, reason } = params
   const requestedRole = (role || '').toLowerCase().trim()
 
-  const ALLOWED_ROLES = ['user', 'moderator', 'admin', 'super_admin']
+  if (!target_user_id) {
+    return new Response(
+      JSON.stringify({ error: 'target_user_id is required' }),
+      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    )
+  }
+
+  const ALLOWED_ROLES = ['user', 'moderator', 'admin', 'super_admin', 'app_owner']
   if (!ALLOWED_ROLES.includes(requestedRole)) {
     return new Response(
       JSON.stringify({ error: `Invalid role. Allowed roles: ${ALLOWED_ROLES.join(', ')}` }),
@@ -1107,53 +1135,81 @@ async function handleRoleChange(supabase: any, params: any) {
     )
   }
 
-  // Only owner, super_admin, or admin can change roles
-  if (!['owner', 'super_admin', 'admin'].includes(moderatorRole)) {
+  const normTargetProvider = normalizeProvider(target_client_type)
+  if (!normTargetProvider) {
     return new Response(
-      JSON.stringify({ error: 'Only administrators can change user roles' }),
+      JSON.stringify({ error: 'Valid target_client_type (anilist, mal, or simkl) is required for role changes' }),
+      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    )
+  }
+  const targetIdentity = formatProviderIdentity(normTargetProvider, target_user_id)!
+  const targetVariants = providerDbVariants(normTargetProvider)
+
+  // Prevent self-promotion via role change endpoint (strictly provider-aware)
+  if (isSameProviderIdentity(normTargetProvider, target_user_id, verifiedUser?.provider, moderator_id)) {
+    return new Response(
+      JSON.stringify({ error: 'You cannot change your own role' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
 
-  // Hierarchy check
-  if (moderatorRole === 'admin' && (requestedRole === 'admin' || requestedRole === 'super_admin' || requestedRole === 'owner')) {
+  // Resolve target's effective role strictly for (target_client_type, target_user_id)
+  const currentTargetRole = await resolveEffectiveTargetRole(supabase, normTargetProvider, target_user_id)
+
+  const check = canAssignRole(moderatorRole, currentTargetRole, requestedRole)
+  if (!check.allowed) {
     return new Response(
-      JSON.stringify({ error: 'Admins cannot assign admin or super admin roles' }),
+      JSON.stringify({ error: check.reason || 'Insufficient permissions to change role' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
 
-  // Keys in config table
+  // Keys in config table (never touches owner_users through ordinary role change;
+  // strictly stores provider-qualified "provider:user_id" entries)
   const ROLE_KEYS: Record<string, string> = {
     'moderator': 'moderator_users',
     'admin': 'admin_users',
-    'super_admin': 'super_admin_users'
+    'super_admin': 'super_admin_users',
+    'app_owner': 'app_owner_users'
   }
 
-  // Update config lists: remove target_user_id from all role lists
-  const { data: configs } = await supabase.from('config').select('key, value').in('key', ['moderator_users', 'admin_users', 'super_admin_users'])
-  
+  const { data: configs } = await supabase
+    .from('config')
+    .select('key, value')
+    .in('key', ['moderator_users', 'admin_users', 'super_admin_users', 'app_owner_users'])
+
   for (const c of (configs || [])) {
     let users: any[] = []
     try { users = JSON.parse(c.value || '[]') } catch { users = [] }
-    const filtered = users.filter((u: any) => String(u) !== String(target_user_id))
+    const filtered = users.filter((u: any) => {
+      const parsed = parseProviderIdentity(u)
+      return !(parsed && parsed.key === targetIdentity)
+    })
     if (c.key === ROLE_KEYS[requestedRole]) {
-      filtered.push(isNaN(Number(target_user_id)) ? String(target_user_id) : Number(target_user_id))
+      filtered.push(targetIdentity)
     }
     await supabase.from('config').update({ value: JSON.stringify(filtered), updated_at: new Date().toISOString() }).eq('key', c.key)
   }
 
-  // Update commentum_users table (updated_at is the real column;
-  // commentum_updated_at does not exist and would fail the update)
   await supabase.from('commentum_users').update({
     commentum_user_role: requestedRole,
     updated_at: new Date().toISOString()
-  }).eq('commentum_user_id', String(target_user_id))
+  }).in('commentum_client_type', targetVariants).eq('commentum_user_id', String(target_user_id).trim())
 
-  // Update all existing comments for this user so their badge reflects the role immediately
   await supabase.from('comments').update({
     user_role: requestedRole
-  }).eq('user_id', String(target_user_id))
+  }).in('client_type', targetVariants).eq('user_id', String(target_user_id).trim())
+
+  await writeOwnershipAuditLog(supabase, {
+    event_type: 'user_role_changed',
+    actor_id: moderator_id,
+    actor_role: moderatorRole,
+    target_id: String(target_user_id),
+    previous_role: currentTargetRole,
+    new_role: requestedRole,
+    reason: reason || null,
+    metadata: { source: 'users_edge_function', target_client_type: target_client_type || null },
+  })
 
   return new Response(
     JSON.stringify({
@@ -1172,11 +1228,13 @@ async function handleRoleChange(supabase: any, params: any) {
 async function findUnifiedUser(supabase: any, clientType: string, userId: string) {
   const normClient = clientType.toLowerCase() === 'myanimelist' ? 'mal' : clientType.toLowerCase();
 
-  // 1. Direct match on primary credentials
+  // 1. Direct match on primary credentials (parameterized filters; no raw .or() interpolation)
+  const clientTypesToMatch = Array.from(new Set([clientType.toLowerCase().trim(), normClient]))
   const { data: primary } = await supabase
     .from('commentum_users')
     .select('*')
-    .or(`and(commentum_client_type.eq.${clientType},commentum_user_id.eq.${userId}),and(commentum_client_type.eq.${normClient},commentum_user_id.eq.${userId})`)
+    .in('commentum_client_type', clientTypesToMatch)
+    .eq('commentum_user_id', String(userId).trim())
     .maybeSingle();
 
   if (primary) return primary;
@@ -1360,14 +1418,21 @@ async function handleUnlockCustomization(supabase: any, params: any) {
     });
   }
 
-  // Check item points in customizations_catalog
+  // Check item points in customizations_catalog (must exist)
   const { data: item } = await supabase
     .from('customizations_catalog')
     .select('id, points_required, title')
     .eq('id', customization_id)
     .single();
 
-  const pointsRequired = item?.points_required || 0;
+  if (!item) {
+    return new Response(JSON.stringify({ error: 'Customization not found' }), {
+      status: 404,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+    });
+  }
+
+  const pointsRequired = Number(item.points_required) || 0;
 
   // If item is free (0 points), unlock immediately
   if (pointsRequired === 0) {

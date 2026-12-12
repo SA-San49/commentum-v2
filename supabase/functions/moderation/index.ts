@@ -1,13 +1,13 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
-import { verifyAdminAccess, getUserRole, canModerate, getDisplayRole } from '../shared/auth.ts'
+import { verifyAdminAccess, getUserRole, canModerate, getDisplayRole, extractAuthToken, resolveEffectiveTargetRole, normalizeProvider, providerDbVariants } from '../shared/auth.ts'
 import { verifyClientToken, VerifiedUser } from '../shared/clientAuth.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
 import { queueFcmNotification } from '../shared/fcmNotifications.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
 const FIELDS_TO_STRIP = ['ip_address', 'user_agent']
@@ -23,6 +23,67 @@ function stripSensitiveFields(obj: any): any {
   return stripped
 }
 
+/**
+ * Provider-aware target resolution for user moderation actions.
+ * - If target_client_type is specified, validates it and scopes strictly to that provider.
+ * - If omitted and target_user_id matches rows across multiple distinct providers,
+ *   fails closed (400) so an AniList user and a MAL/SIMKL user sharing a numeric ID
+ *   are never jointly moderated by accident.
+ */
+async function resolveModerationTargets(
+  supabase: any,
+  targetUserId: string,
+  targetClientType: string | undefined,
+  selectCols: string
+): Promise<{ targetUsers?: any[]; errorResponse?: Response }> {
+  let query = supabase
+    .from('commentum_users')
+    .select(selectCols)
+    .eq('commentum_user_id', targetUserId)
+
+  if (targetClientType) {
+    const normalized = normalizeProvider(targetClientType)
+    if (!normalized) {
+      return {
+        errorResponse: new Response(
+          JSON.stringify({ error: 'Invalid target_client_type (must be anilist, mal, or simkl)' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+    }
+    query = query.in('commentum_client_type', providerDbVariants(normalized))
+  }
+
+  const { data: targetUsers } = await query
+
+  if (!targetUsers || targetUsers.length === 0) {
+    return {
+      errorResponse: new Response(
+        JSON.stringify({ error: 'User not found' }),
+        { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+  }
+
+  if (!targetClientType) {
+    const distinctProviders = new Set(
+      targetUsers.map((u: any) => normalizeProvider(u.commentum_client_type) || String(u.commentum_client_type || '').toLowerCase())
+    )
+    if (distinctProviders.size > 1) {
+      return {
+        errorResponse: new Response(
+          JSON.stringify({
+            error: 'Multiple providers found for target_user_id; specify target_client_type explicitly (anilist, mal, or simkl)'
+          }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+    }
+  }
+
+  return { targetUsers }
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
@@ -34,7 +95,9 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     )
 
-    const { action, client_type, access_token, target_user_id, comment_id, reason, severity, duration, shadow_ban } = await req.json()
+    const reqBody = await req.json()
+    const { action, client_type, target_user_id, target_client_type, comment_id, reason, severity, duration, shadow_ban } = reqBody
+    const access_token = extractAuthToken(req, reqBody)
 
     // All moderation actions require client authentication
     if (!client_type || !access_token) {
@@ -65,11 +128,11 @@ serve(async (req) => {
     }
 
     // Verify admin access with verified user_id
-    const adminVerification = await verifyAdminAccess(supabase, moderator_id)
+    const adminVerification = await verifyAdminAccess(supabase, verifiedUser.provider, moderator_id)
     if (!adminVerification.valid) {
       return new Response(
         JSON.stringify({ error: adminVerification.reason || 'Insufficient permissions' }),
-        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
 
@@ -89,22 +152,22 @@ serve(async (req) => {
         return await handleUnlockThread(supabase, { comment_id, moderator_id, reason, verifiedUser })
       
       case 'warn_user':
-        return await handleWarnUser(supabase, { target_user_id, moderator_id, reason, severity, duration, moderatorRole, verifiedUser })
+        return await handleWarnUser(supabase, { target_user_id, target_client_type, moderator_id, reason, severity, duration, moderatorRole, verifiedUser })
       
       case 'ban_user':
-        return await handleBanUser(supabase, { target_user_id, moderator_id, reason, shadow_ban, duration, moderatorRole, verifiedUser })
+        return await handleBanUser(supabase, { target_user_id, target_client_type, moderator_id, reason, shadow_ban, duration, moderatorRole, verifiedUser })
       
       case 'unban_user':
-        return await handleUnbanUser(supabase, { target_user_id, moderator_id, reason, moderatorRole, verifiedUser })
+        return await handleUnbanUser(supabase, { target_user_id, target_client_type, moderator_id, reason, moderatorRole, verifiedUser })
       
       case 'unwarn_user':
-        return await handleUnwarnUser(supabase, { target_user_id, moderator_id, reason, moderatorRole, verifiedUser })
+        return await handleUnwarnUser(supabase, { target_user_id, target_client_type, moderator_id, reason, moderatorRole, verifiedUser })
       
       case 'mute_user':
-        return await handleMuteUser(supabase, { target_user_id, moderator_id, reason, duration, moderatorRole, verifiedUser })
+        return await handleMuteUser(supabase, { target_user_id, target_client_type, moderator_id, reason, duration, moderatorRole, verifiedUser })
       
       case 'unmute_user':
-        return await handleUnmuteUser(supabase, { target_user_id, moderator_id, reason, moderatorRole, verifiedUser })
+        return await handleUnmuteUser(supabase, { target_user_id, target_client_type, moderator_id, reason, moderatorRole, verifiedUser })
       
       case 'get_queue':
         return await handleGetModerationQueue(supabase)
@@ -535,28 +598,24 @@ async function handleUnlockThread(supabase: any, params: any) {
 }
 
 async function handleWarnUser(supabase: any, params: any) {
-  const { target_user_id, moderator_id, reason, severity, duration, moderatorRole, verifiedUser } = params
+  const { target_user_id, target_client_type, moderator_id, reason, severity, duration, moderatorRole, verifiedUser } = params
 
-  // Need client_type to identify user in commentum_users table
-  // For now, we'll update all platforms - this could be enhanced to accept client_type parameter
-  const { data: targetUsers } = await supabase
-    .from('commentum_users')
-    .select('commentum_client_type, commentum_user_role, commentum_user_warnings, commentum_user_notes, commentum_username')
-    .eq('commentum_user_id', target_user_id)
-
-  if (!targetUsers || targetUsers.length === 0) {
-    return new Response(
-      JSON.stringify({ error: 'User not found' }),
-      { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    )
-  }
+  const resolved = await resolveModerationTargets(
+    supabase,
+    target_user_id,
+    target_client_type,
+    'commentum_client_type, commentum_user_role, commentum_user_warnings, commentum_user_notes, commentum_username'
+  )
+  if (resolved.errorResponse) return resolved.errorResponse
+  const targetUsers = resolved.targetUsers!
 
   const targetUsername = targetUsers[0]?.commentum_username || target_user_id
   const userNotes = targetUsers?.[0]?.commentum_user_notes || ''
 
-  // Check permissions across all platforms (can't moderate users with equal or higher role)
+  // Check permissions across all platforms & global owner registry
   for (const user of targetUsers) {
-    if (!canModerate(moderatorRole, user.commentum_user_role)) {
+    const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, target_user_id, user.commentum_user_role)
+    if (!canModerate(moderatorRole, effectiveRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot moderate user with equal or higher role' }),
         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -682,10 +741,10 @@ async function handleWarnUser(supabase: any, params: any) {
 }
 
 async function handleBanUser(supabase: any, params: any) {
-  const { target_user_id, moderator_id, reason, shadow_ban, moderatorRole, verifiedUser } = params
+  const { target_user_id, target_client_type, moderator_id, reason, shadow_ban, duration, moderatorRole, verifiedUser } = params
 
-  // Only admin and super_admin can ban
-  if (!['admin', 'super_admin', 'owner'].includes(moderatorRole)) {
+  // Only admin, super_admin, app_owner, or owner can ban
+  if (!['admin', 'super_admin', 'app_owner', 'owner'].includes(moderatorRole)) {
     return new Response(
       JSON.stringify({ error: 'Admin permissions required to ban users' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -693,21 +752,19 @@ async function handleBanUser(supabase: any, params: any) {
   }
 
   // Get target user's current status from commentum_users table, including notes
-  const { data: targetUsers } = await supabase
-    .from('commentum_users')
-    .select('commentum_client_type, commentum_user_role, commentum_user_notes, commentum_username')
-    .eq('commentum_user_id', target_user_id)
+  const resolved = await resolveModerationTargets(
+    supabase,
+    target_user_id,
+    target_client_type,
+    'commentum_client_type, commentum_user_role, commentum_user_notes, commentum_username'
+  )
+  if (resolved.errorResponse) return resolved.errorResponse
+  const targetUsers = resolved.targetUsers!
 
-  if (!targetUsers || targetUsers.length === 0) {
-    return new Response(
-      JSON.stringify({ error: 'User not found' }),
-      { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    )
-  }
-
-  // Check permissions across all platforms
+  // Check permissions across all platforms & global owner registry
   for (const user of targetUsers) {
-    if (!canModerate(moderatorRole, user.commentum_user_role)) {
+    const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, target_user_id, user.commentum_user_role)
+    if (!canModerate(moderatorRole, effectiveRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot ban user with equal or higher role' }),
         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -779,10 +836,10 @@ async function handleBanUser(supabase: any, params: any) {
 }
 
 async function handleUnbanUser(supabase: any, params: any) {
-  const { target_user_id, moderator_id, reason, moderatorRole, verifiedUser } = params
+  const { target_user_id, target_client_type, moderator_id, reason, moderatorRole, verifiedUser } = params
 
   // Only admin and super_admin can unban
-  if (!['admin', 'super_admin', 'owner'].includes(moderatorRole)) {
+  if (!['admin', 'super_admin', 'app_owner', 'owner'].includes(moderatorRole)) {
     return new Response(
       JSON.stringify({ error: 'Admin permissions required to unban users' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -790,17 +847,14 @@ async function handleUnbanUser(supabase: any, params: any) {
   }
 
   // Get target users from commentum_users table
-  const { data: targetUsers } = await supabase
-    .from('commentum_users')
-    .select('commentum_client_type, commentum_username')
-    .eq('commentum_user_id', target_user_id)
-
-  if (!targetUsers || targetUsers.length === 0) {
-    return new Response(
-      JSON.stringify({ error: 'User not found' }),
-      { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    )
-  }
+  const resolved = await resolveModerationTargets(
+    supabase,
+    target_user_id,
+    target_client_type,
+    'commentum_client_type, commentum_username'
+  )
+  if (resolved.errorResponse) return resolved.errorResponse
+  const targetUsers = resolved.targetUsers!
 
   const targetUsername = targetUsers[0]?.commentum_username || target_user_id
 
@@ -862,9 +916,9 @@ async function handleUnbanUser(supabase: any, params: any) {
 }
 
 async function handleUnwarnUser(supabase: any, params: any) {
-  const { target_user_id, moderator_id, reason, moderatorRole, verifiedUser } = params
+  const { target_user_id, target_client_type, moderator_id, reason, moderatorRole, verifiedUser } = params
 
-  if (!['moderator', 'admin', 'super_admin', 'owner'].includes(moderatorRole)) {
+  if (!['moderator', 'admin', 'super_admin', 'app_owner', 'owner'].includes(moderatorRole)) {
     return new Response(
       JSON.stringify({ error: 'Moderator permissions required to unwarn users' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -872,23 +926,21 @@ async function handleUnwarnUser(supabase: any, params: any) {
   }
 
   // Get target user from commentum_users
-  const { data: targetUsers } = await supabase
-    .from('commentum_users')
-    .select('commentum_client_type, commentum_user_role, commentum_user_warnings, commentum_username')
-    .eq('commentum_user_id', target_user_id)
-
-  if (!targetUsers || targetUsers.length === 0) {
-    return new Response(
-      JSON.stringify({ error: 'User not found' }),
-      { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    )
-  }
+  const resolved = await resolveModerationTargets(
+    supabase,
+    target_user_id,
+    target_client_type,
+    'commentum_client_type, commentum_user_role, commentum_user_warnings, commentum_username'
+  )
+  if (resolved.errorResponse) return resolved.errorResponse
+  const targetUsers = resolved.targetUsers!
 
   const targetUsername = targetUsers[0]?.commentum_username || target_user_id
 
-  // Check permissions
+  // Check permissions using authoritative effective role
   for (const user of targetUsers) {
-    if (!canModerate(moderatorRole, user.commentum_user_role)) {
+    const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, target_user_id, user.commentum_user_role)
+    if (!canModerate(moderatorRole, effectiveRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot moderate user with equal or higher role' }),
         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -962,32 +1014,30 @@ async function handleUnwarnUser(supabase: any, params: any) {
 }
 
 async function handleMuteUser(supabase: any, params: any) {
-  const { target_user_id, moderator_id, reason, duration, moderatorRole, verifiedUser } = params
+  const { target_user_id, target_client_type, moderator_id, reason, duration, moderatorRole, verifiedUser } = params
 
-  if (!['moderator', 'admin', 'super_admin', 'owner'].includes(moderatorRole)) {
+  if (!['moderator', 'admin', 'super_admin', 'app_owner', 'owner'].includes(moderatorRole)) {
     return new Response(
       JSON.stringify({ error: 'Moderator permissions required to mute users' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
 
-  const { data: targetUsers } = await supabase
-    .from('commentum_users')
-    .select('commentum_client_type, commentum_user_role, commentum_user_notes, commentum_username')
-    .eq('commentum_user_id', target_user_id)
-
-  if (!targetUsers || targetUsers.length === 0) {
-    return new Response(
-      JSON.stringify({ error: 'User not found' }),
-      { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    )
-  }
+  const resolved = await resolveModerationTargets(
+    supabase,
+    target_user_id,
+    target_client_type,
+    'commentum_client_type, commentum_user_role, commentum_user_notes, commentum_username'
+  )
+  if (resolved.errorResponse) return resolved.errorResponse
+  const targetUsers = resolved.targetUsers!
 
   const targetUsername = targetUsers[0]?.commentum_username || target_user_id
   const userNotes = targetUsers?.[0]?.commentum_user_notes || ''
 
   for (const user of targetUsers) {
-    if (!canModerate(moderatorRole, user.commentum_user_role)) {
+    const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, target_user_id, user.commentum_user_role)
+    if (!canModerate(moderatorRole, effectiveRole)) {
       return new Response(
         JSON.stringify({ error: 'Cannot mute user with equal or higher role' }),
         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -1061,26 +1111,23 @@ async function handleMuteUser(supabase: any, params: any) {
 }
 
 async function handleUnmuteUser(supabase: any, params: any) {
-  const { target_user_id, moderator_id, reason, moderatorRole, verifiedUser } = params
+  const { target_user_id, target_client_type, moderator_id, reason, moderatorRole, verifiedUser } = params
 
-  if (!['moderator', 'admin', 'super_admin', 'owner'].includes(moderatorRole)) {
+  if (!['moderator', 'admin', 'super_admin', 'app_owner', 'owner'].includes(moderatorRole)) {
     return new Response(
       JSON.stringify({ error: 'Moderator permissions required to unmute users' }),
       { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
 
-  const { data: targetUsers } = await supabase
-    .from('commentum_users')
-    .select('commentum_client_type, commentum_username')
-    .eq('commentum_user_id', target_user_id)
-
-  if (!targetUsers || targetUsers.length === 0) {
-    return new Response(
-      JSON.stringify({ error: 'User not found' }),
-      { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    )
-  }
+  const resolved = await resolveModerationTargets(
+    supabase,
+    target_user_id,
+    target_client_type,
+    'commentum_client_type, commentum_username'
+  )
+  if (resolved.errorResponse) return resolved.errorResponse
+  const targetUsers = resolved.targetUsers!
 
   const targetUsername = targetUsers[0]?.commentum_username || target_user_id
 

@@ -233,7 +233,19 @@ serve(async (req) => {
       }))
     }
 
-    const FIELDS_TO_STRIP = ['ip_address', 'user_agent']
+    const FIELDS_TO_STRIP = [
+      'ip_address',
+      'user_agent',
+      'reports',
+      'report_status',
+      'reported',
+      'report_count',
+      'moderated_by',
+      'moderation_reason',
+      'moderation_action',
+      'moderated_at',
+      'deleted_by',
+    ]
 
     // Global decorations kill-switch (Discord /config decorations_enabled).
     // When off, no avatar_decoration leaves this endpoint for anyone.
@@ -251,8 +263,10 @@ serve(async (req) => {
       if (comment.deleted) {
         stripped.content = '[deleted]'
         stripped.username = '[deleted]'
+        stripped.user_id = null
         stripped.user_avatar = null
         stripped.user_role = null
+        stripped.edit_history = null
         stripped.translated_content = null
         stripped.original_language = null
         stripped.translated_at = null
@@ -381,9 +395,9 @@ function buildNestedStructure(comments: any[]) {
     commentMap[comment.id] = { 
       ...comment, 
       replies: [],
-      // Parse JSON fields
+      // Parse JSON fields (never expose private report payloads on public media threads)
       user_votes: comment.user_votes ? JSON.parse(comment.user_votes) : {},
-      reports: comment.reports ? JSON.parse(comment.reports) : [],
+      reports: [],
       tags: comment.tags ? JSON.parse(comment.tags) : []
     }
   })

@@ -1,5 +1,5 @@
 import { createDiscordResponse, createErrorResponse, createCommentEmbed, createUserEmbed, createModerationEmbed } from '../utils.ts'
-import { canModerate } from '../../shared/auth.ts'
+import { canModerate, canAssignRole, resolveEffectiveTargetRole, isProtectedOwner, isProtectedOwnerIdentity, writeOwnershipAuditLog, normalizeProvider, providerDbVariants, formatProviderIdentity, parseProviderIdentity, isSameProviderIdentity } from '../../shared/auth.ts'
 import { queueFcmNotification } from '../../shared/fcmNotifications.ts'
 import { queueDiscordNotification } from '../../shared/discordNotifications.ts'
 
@@ -30,9 +30,10 @@ export async function handleBanCommand(supabase: any, moderatorId: string, moder
       return createErrorResponse('User not found in the system.')
     }
 
-    // Check permissions across all platforms
+    // Check permissions across all platforms using authoritative effective role
     for (const user of targetUsers) {
-      if (!canModerate(userRole, user.commentum_user_role)) {
+      const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, targetUserId, user.commentum_user_role)
+      if (!canModerate(userRole, effectiveRole)) {
         return createErrorResponse('Cannot ban user with equal or higher role.')
       }
     }
@@ -196,9 +197,10 @@ export async function handleShadowbanCommand(supabase: any, moderatorId: string,
       return createErrorResponse('User not found in the system.')
     }
 
-    // Check permissions across all platforms
+    // Check permissions across all platforms using authoritative effective role
     for (const user of targetUsers) {
-      if (!canModerate(userRole, user.commentum_user_role)) {
+      const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, targetUserId, user.commentum_user_role)
+      if (!canModerate(userRole, effectiveRole)) {
         return createErrorResponse('Cannot shadow ban user with equal or higher role.')
       }
     }
@@ -351,28 +353,62 @@ export async function handlePromoteCommand(supabase: any, moderatorId: string, m
       return createErrorResponse('user_id and role are required.')
     }
 
-    if (!['moderator', 'admin', 'super_admin', 'app_owner', 'owner'].includes(newRole)) {
-      return createErrorResponse('Role must be moderator, admin, super_admin, or owner.')
+    if (!['moderator', 'admin', 'super_admin', 'app_owner'].includes(newRole)) {
+      return createErrorResponse('Role must be moderator, admin, super_admin, or app_owner. Global owner cannot be assigned via /promote.')
     }
 
-    // Get target user's current role from commentum_users table
-    const { data: targetUsers } = await supabase
+    const platformOpt = options?.find((opt: any) => opt.name === 'platform')?.value
+
+    // Get target user's current role(s) from commentum_users table
+    let targetQuery = supabase
       .from('commentum_users')
       .select('commentum_client_type, commentum_user_role')
       .eq('commentum_user_id', targetUserId)
+    if (platformOpt) {
+      const normOpt = normalizeProvider(platformOpt)
+      if (!normOpt) {
+        return createErrorResponse('Invalid platform. Must be anilist, mal, or simkl.')
+      }
+      targetQuery = targetQuery.in('commentum_client_type', providerDbVariants(normOpt))
+    }
+    const { data: targetUsers } = await targetQuery
 
     if (!targetUsers || targetUsers.length === 0) {
       return createErrorResponse('User not found in the system.')
     }
 
-    // Check permissions across all platforms
+    // Prevent ambiguous cross-provider mutation when multiple providers share the same numeric ID
+    const distinctProviders = Array.from(new Set(targetUsers.map((u: any) => normalizeProvider(u.commentum_client_type)).filter(Boolean)))
+    if (distinctProviders.length > 1) {
+      return createErrorResponse('Multiple providers share this numeric user_id. Specify the target platform explicitly.')
+    }
+    const targetProvider = distinctProviders[0] as string
+    const targetIdentity = formatProviderIdentity(targetProvider, targetUserId)!
+    const targetVariants = providerDbVariants(targetProvider)
+
+    if (isSameProviderIdentity(registration?.platform_type || registration?.platform, registration?.platform_user_id, targetProvider, targetUserId)) {
+      return createErrorResponse('Cannot change your own role.')
+    }
+
+    if (isProtectedOwner(targetProvider, targetUserId)) {
+      return createErrorResponse('Cannot modify the protected global owner account.')
+    }
+
+    // Check role assignment permissions using strictly provider-aware effective role
+    let previousRole = targetUsers[0].commentum_user_role
     for (const user of targetUsers) {
-      if (!canModerate(userRole, user.commentum_user_role)) {
-        return createErrorResponse('Cannot promote user with equal or higher role.')
+      const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, targetUserId, user.commentum_user_role)
+      previousRole = effectiveRole
+      const roleCheck = canAssignRole(userRole, effectiveRole, newRole)
+      if (!roleCheck.allowed) {
+        return createErrorResponse(roleCheck.reason || 'Insufficient permissions to assign that role to this user.')
       }
     }
 
-    // Update config to add user to new role
+    // Remove provider-qualified identity from all other non-owner role lists first
+    await removeFromAllRoles(supabase, targetProvider, targetUserId)
+
+    // Update config to add provider-qualified identity ("provider:user_id") to new role
     const configKey = `${newRole}_users`
     const { data: currentConfig } = await supabase
       .from('config')
@@ -380,53 +416,59 @@ export async function handlePromoteCommand(supabase: any, moderatorId: string, m
       .eq('key', configKey)
       .single()
 
-    const currentUsers = currentConfig ? JSON.parse(currentConfig.value) : []
-    
-    // Remove from all other role lists first
-    await removeFromAllRoles(supabase, targetUserId)
-    
-    // Add to new role
-    if (!currentUsers.includes(targetUserId)) {
-      currentUsers.push(targetUserId)
+    const currentUsers: string[] = currentConfig ? JSON.parse(currentConfig.value) : []
+    if (!currentUsers.some((entry) => parseProviderIdentity(entry)?.key === targetIdentity)) {
+      currentUsers.push(targetIdentity)
     }
 
     const { error: updateError } = await supabase
       .from('config')
-      .update({ value: JSON.stringify(currentUsers) })
-      .eq('key', configKey)
+      .upsert({ key: configKey, value: JSON.stringify(currentUsers), updated_at: new Date().toISOString() }, { onConflict: 'key' })
 
     if (updateError) throw updateError
 
-    // Update user's role in commentum_users table
-    for (const user of targetUsers) {
-      await supabase
-        .from('commentum_users')
-        .update({
-          commentum_user_role: newRole,
-          updated_at: new Date().toISOString()
-        })
-        .eq('commentum_client_type', user.commentum_client_type)
-        .eq('commentum_user_id', targetUserId)
-    }
+    // Update user's role in commentum_users table (strictly provider-scoped)
+    await supabase
+      .from('commentum_users')
+      .update({
+        commentum_user_role: newRole,
+        updated_at: new Date().toISOString()
+      })
+      .in('commentum_client_type', targetVariants)
+      .eq('commentum_user_id', String(targetUserId))
 
-    // Backfill all existing comments so badges reflect the role immediately
+    // Backfill existing comments strictly for this (provider, user_id)
     await supabase
       .from('comments')
       .update({ user_role: newRole })
+      .in('client_type', targetVariants)
       .eq('user_id', String(targetUserId))
 
-    // Update Discord user registration if exists
+    // Update Discord user registration strictly for this (platform, platform_user_id)
     await supabase
       .from('discord_users')
       .update({ user_role: newRole })
-      .eq('platform_user_id', targetUserId)
+      .in('platform', targetVariants)
+      .eq('platform_user_id', String(targetUserId))
+
+    await writeOwnershipAuditLog(supabase, {
+      event_type: 'discord_role_promote',
+      actor_id: String(registration?.platform_user_id || moderatorId),
+      actor_role: userRole,
+      target_id: String(targetUserId),
+      target_role: newRole,
+      previous_role: previousRole,
+      new_role: newRole,
+      reason,
+      metadata: { source: 'discord', discord_moderator_id: moderatorId },
+    })
 
     return createModerationEmbed(
       'promote',
       targetUserId,
       `<@${moderatorId}>`,
       reason,
-      `From ${targetUsers[0].commentum_user_role} to ${newRole}`
+      `From ${previousRole} to ${newRole}`
     )
 
   } catch (error) {
@@ -451,31 +493,61 @@ export async function handleDemoteCommand(supabase: any, moderatorId: string, mo
       return createErrorResponse('user_id and role are required.')
     }
 
-    if (!['user', 'moderator', 'admin', 'super_admin'].includes(newRole)) {
-      return createErrorResponse('Role must be user, moderator, admin, or super_admin.')
+    if (!['user', 'moderator', 'admin', 'super_admin', 'app_owner'].includes(newRole)) {
+      return createErrorResponse('Role must be user, moderator, admin, super_admin, or app_owner.')
     }
 
-    // Get target user's current role from commentum_users table
-    const { data: targetUsers } = await supabase
+    const platformOpt = options?.find((opt: any) => opt.name === 'platform')?.value
+
+    // Get target user's current role(s) from commentum_users table
+    let targetQuery = supabase
       .from('commentum_users')
       .select('commentum_client_type, commentum_user_role')
       .eq('commentum_user_id', targetUserId)
+    if (platformOpt) {
+      const normOpt = normalizeProvider(platformOpt)
+      if (!normOpt) {
+        return createErrorResponse('Invalid platform. Must be anilist, mal, or simkl.')
+      }
+      targetQuery = targetQuery.in('commentum_client_type', providerDbVariants(normOpt))
+    }
+    const { data: targetUsers } = await targetQuery
 
     if (!targetUsers || targetUsers.length === 0) {
       return createErrorResponse('User not found in the system.')
     }
 
-    // Check permissions across all platforms
+    const distinctProviders = Array.from(new Set(targetUsers.map((u: any) => normalizeProvider(u.commentum_client_type)).filter(Boolean)))
+    if (distinctProviders.length > 1) {
+      return createErrorResponse('Multiple providers share this numeric user_id. Specify the target platform explicitly.')
+    }
+    const targetProvider = distinctProviders[0] as string
+    const targetIdentity = formatProviderIdentity(targetProvider, targetUserId)!
+    const targetVariants = providerDbVariants(targetProvider)
+
+    if (isSameProviderIdentity(registration?.platform_type || registration?.platform, registration?.platform_user_id, targetProvider, targetUserId)) {
+      return createErrorResponse('Cannot change your own role.')
+    }
+
+    if (isProtectedOwner(targetProvider, targetUserId)) {
+      return createErrorResponse('Cannot demote the protected global owner account.')
+    }
+
+    // Check role assignment permissions using strictly provider-aware effective role
+    let previousRole = targetUsers[0].commentum_user_role
     for (const user of targetUsers) {
-      if (!canModerate(userRole, user.commentum_user_role)) {
-        return createErrorResponse('Cannot demote user with equal or higher role.')
+      const effectiveRole = await resolveEffectiveTargetRole(supabase, user.commentum_client_type, targetUserId, user.commentum_user_role)
+      previousRole = effectiveRole
+      const roleCheck = canAssignRole(userRole, effectiveRole, newRole)
+      if (!roleCheck.allowed) {
+        return createErrorResponse(roleCheck.reason || 'Insufficient permissions to demote this user to that role.')
       }
     }
 
-    // Remove from all role lists
-    await removeFromAllRoles(supabase, targetUserId)
-    
-    // Add to new role if not user
+    // Remove provider-qualified identity from all non-owner role lists
+    await removeFromAllRoles(supabase, targetProvider, targetUserId)
+
+    // Add provider-qualified identity to new role if not user
     if (newRole !== 'user') {
       const configKey = `${newRole}_users`
       const { data: currentConfig } = await supabase
@@ -484,48 +556,59 @@ export async function handleDemoteCommand(supabase: any, moderatorId: string, mo
         .eq('key', configKey)
         .single()
 
-      const currentUsers = currentConfig ? JSON.parse(currentConfig.value) : []
-      if (!currentUsers.includes(targetUserId)) {
-        currentUsers.push(targetUserId)
+      const currentUsers: string[] = currentConfig ? JSON.parse(currentConfig.value) : []
+      if (!currentUsers.some((entry) => parseProviderIdentity(entry)?.key === targetIdentity)) {
+        currentUsers.push(targetIdentity)
       }
 
       const { error: updateError } = await supabase
         .from('config')
-        .update({ value: JSON.stringify(currentUsers) })
-        .eq('key', configKey)
+        .upsert({ key: configKey, value: JSON.stringify(currentUsers), updated_at: new Date().toISOString() }, { onConflict: 'key' })
 
       if (updateError) throw updateError
     }
 
-    // Update user's role in commentum_users table
-    for (const user of targetUsers) {
-      await supabase
-        .from('commentum_users')
-        .update({
-          commentum_user_role: newRole,
-          updated_at: new Date().toISOString()
-        })
-        .eq('commentum_client_type', user.commentum_client_type)
-        .eq('commentum_user_id', targetUserId)
-    }
+    // Update user's role in commentum_users table (strictly provider-scoped)
+    await supabase
+      .from('commentum_users')
+      .update({
+        commentum_user_role: newRole,
+        updated_at: new Date().toISOString()
+      })
+      .in('commentum_client_type', targetVariants)
+      .eq('commentum_user_id', String(targetUserId))
 
-    // Backfill all existing comments so badges reflect the role immediately
+    // Backfill existing comments strictly for this (provider, user_id)
     await supabase
       .from('comments')
       .update({ user_role: newRole })
+      .in('client_type', targetVariants)
       .eq('user_id', String(targetUserId))
 
-    // Update Discord user registration if exists
+    // Update Discord user registration strictly for this (platform, platform_user_id)
     await supabase
       .from('discord_users')
       .update({ user_role: newRole })
-      .eq('platform_user_id', targetUserId)
+      .in('platform', targetVariants)
+      .eq('platform_user_id', String(targetUserId))
+
+    await writeOwnershipAuditLog(supabase, {
+      event_type: 'discord_role_demote',
+      actor_id: String(registration?.platform_user_id || moderatorId),
+      actor_role: userRole,
+      target_id: String(targetUserId),
+      target_role: newRole,
+      previous_role: previousRole,
+      new_role: newRole,
+      reason,
+      metadata: { source: 'discord', discord_moderator_id: moderatorId },
+    })
 
     return createDiscordResponse(
       `⬇️ **User Demoted**\n\n` +
       `👤 **User:** ${targetUserId}\n` +
       `🎭 **New Role:** ${newRole}\n` +
-      `⬇️ **Previous Role:** ${targetUsers[0].commentum_user_role}\n` +
+      `⬇️ **Previous Role:** ${previousRole}\n` +
       `🛡️ **Demoted by:** <@${moderatorId}>\n` +
       `📝 **Reason:** ${reason}\n` +
       `📅 **Time:** ${new Date().toLocaleString()}\n\n` +
@@ -565,12 +648,25 @@ export async function handleConfigCommand(supabase: any, moderatorId: string, mo
         return createDiscordResponse('⚙️ **System Configuration**\n\nNo configuration found.')
       }
 
-      const configList = configs.map((config: any) => {
-        const displayValue = config.key.includes('users') ? 
-          `[${JSON.parse(config.value).length} users]` : 
-          config.value
-        return `• **${config.key}:** ${displayValue}`
-      }).join('\n')
+      const SENSITIVE_KEY_PATTERN = /(secret|token|password|session|webhook|dashboard_staff)/i
+      const configList = configs
+        .filter((config: any) => !['dashboard_staff_users', 'dashboard_active_sessions'].includes(config.key))
+        .map((config: any) => {
+          let displayValue: string
+          if (SENSITIVE_KEY_PATTERN.test(config.key)) {
+            displayValue = '[REDACTED]'
+          } else if (config.key.includes('users')) {
+            try {
+              const parsed = JSON.parse(config.value)
+              displayValue = Array.isArray(parsed) ? `[${parsed.length} users]` : '[REDACTED]'
+            } catch {
+              displayValue = '[invalid json]'
+            }
+          } else {
+            displayValue = config.value
+          }
+          return `• **${config.key}:** ${displayValue}`
+        }).join('\n')
 
       return createDiscordResponse(`⚙️ **System Configuration**\n\n${configList}`)
     }
@@ -578,6 +674,25 @@ export async function handleConfigCommand(supabase: any, moderatorId: string, mo
     if (action === 'update') {
       if (!key || !value) {
         return createErrorResponse('key and value are required for update action.')
+      }
+
+      // Block direct modification of internal auth/session/secret keys via Discord
+      const FORBIDDEN_CONFIG_KEYS = new Set(['dashboard_staff_users', 'dashboard_active_sessions'])
+      if (FORBIDDEN_CONFIG_KEYS.has(key) || /(secret|token|password|session)/i.test(key)) {
+        return createErrorResponse(`Configuration key "${key}" cannot be modified via Discord.`)
+      }
+
+      // Restrict role lists and webhook URLs strictly to global owner
+      const OWNER_ONLY_CONFIG_KEYS = new Set([
+        'owner_users',
+        'app_owner_users',
+        'super_admin_users',
+        'admin_users',
+        'moderator_users',
+        'discord_webhook_urls',
+      ])
+      if (OWNER_ONLY_CONFIG_KEYS.has(key) && userRole !== 'owner') {
+        return createErrorResponse(`Only the global owner can modify "${key}".`)
       }
 
       // Validate key exists
@@ -599,8 +714,35 @@ export async function handleConfigCommand(supabase: any, moderatorId: string, mo
         } catch {
           return createErrorResponse(`Value for "${key}" must be valid JSON.`)
         }
-        if ((key === 'discord_notification_types' || key === 'fcm_notification_types') && !Array.isArray(parsed)) {
-          return createErrorResponse(`Value for "${key}" must be a JSON array. Tip: use /notifications to switch types on or off.`)
+        if ((key.includes('users') || key === 'discord_notification_types' || key === 'fcm_notification_types') && !Array.isArray(parsed)) {
+          return createErrorResponse(`Value for "${key}" must be a JSON array.`)
+        }
+        const ROLE_LIST_KEYS = new Set(['owner_users', 'app_owner_users', 'super_admin_users', 'admin_users', 'moderator_users'])
+        if (ROLE_LIST_KEYS.has(key)) {
+          const normalizedKeys: string[] = []
+          for (const entry of parsed) {
+            const parsedId = parseProviderIdentity(entry)
+            if (!parsedId) {
+              return createErrorResponse(`All entries in "${key}" must be provider-qualified ("anilist:<id>", "mal:<id>", or "simkl:<id>").`)
+            }
+            normalizedKeys.push(parsedId.key)
+          }
+          if (key === 'owner_users') {
+            if (normalizedKeys.length === 0) {
+              return createErrorResponse('owner_users cannot be empty.')
+            }
+            const existingOwners: string[] = (() => {
+              try { return JSON.parse(existingConfig.value || '[]').map((id: any) => String(id)) } catch { return [] }
+            })()
+            for (const existingOwnerId of existingOwners) {
+              if (isProtectedOwnerIdentity(existingOwnerId)) {
+                const parsedExisting = parseProviderIdentity(existingOwnerId)
+                if (parsedExisting && !normalizedKeys.includes(parsedExisting.key)) {
+                  return createErrorResponse('Cannot remove a protected global owner from owner_users.')
+                }
+              }
+            }
+          }
         }
       }
 
@@ -615,10 +757,21 @@ export async function handleConfigCommand(supabase: any, moderatorId: string, mo
 
       if (error) throw error
 
+      if (OWNER_ONLY_CONFIG_KEYS.has(key)) {
+        await writeOwnershipAuditLog(supabase, {
+          event_type: 'discord_config_update',
+          actor_id: String(registration?.platform_user_id || moderatorId),
+          actor_role: userRole,
+          target_id: key,
+          metadata: { source: 'discord', key, discord_moderator_id: moderatorId },
+        })
+      }
+
+      const displayNewValue = key === 'discord_webhook_urls' ? '[REDACTED]' : value
       return createDiscordResponse(
         `⚙️ **Configuration Updated**\n\n` +
         `🔑 **Key:** ${key}\n` +
-        `📝 **New Value:** ${value}\n` +
+        `📝 **New Value:** ${displayNewValue}\n` +
         `🛡️ **Updated by:** <@${moderatorId}>\n` +
         `📅 **Time:** ${new Date().toLocaleString()}`
       )
@@ -760,7 +913,7 @@ export async function handleReportCommand(supabase: any, reporterId: string, rep
     }
 
     // Prevent self-reporting
-    if (comment.user_id === registration.platform_user_id) {
+    if (isSameProviderIdentity(comment.client_type, comment.user_id, registration?.platform_type || registration?.platform, registration?.platform_user_id)) {
       return createErrorResponse('Cannot report your own comment.')
     }
 
@@ -816,10 +969,12 @@ export async function handleReportCommand(supabase: any, reporterId: string, rep
   }
 }
 
-// Helper function to remove user from all role configurations
-async function removeFromAllRoles(supabase: any, userId: string) {
-  const roleKeys = ['moderator_users', 'admin_users', 'super_admin_users']
-  
+// Helper function to remove a provider-qualified identity from all non-owner role configurations
+async function removeFromAllRoles(supabase: any, provider: string, userId: string) {
+  const identityKey = formatProviderIdentity(provider, userId)
+  if (!identityKey) return
+  const roleKeys = ['moderator_users', 'admin_users', 'super_admin_users', 'app_owner_users']
+
   for (const roleKey of roleKeys) {
     const { data: config } = await supabase
       .from('config')
@@ -829,8 +984,8 @@ async function removeFromAllRoles(supabase: any, userId: string) {
 
     if (config) {
       const users = JSON.parse(config.value)
-      const filteredUsers = users.filter((id: string) => id !== userId)
-      
+      const filteredUsers = users.filter((entry: unknown) => parseProviderIdentity(entry)?.key !== identityKey)
+
       await supabase
         .from('config')
         .update({ value: JSON.stringify(filteredUsers) })

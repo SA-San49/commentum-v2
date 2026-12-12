@@ -1,5 +1,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
+import { HIKARU_BACKUP_FILENAME } from '../shared/hikaruConfig.ts'
+import { constantTimeEqual } from '../shared/auth.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -103,8 +105,8 @@ serve(async (req) => {
     const token = authHeader.replace(/^Bearer\s+/i, '').trim()
 
     const isValidToken =
-      (backupTokenEnv && token === backupTokenEnv) ||
-      (serviceRoleKey && token === serviceRoleKey)
+      (!!backupTokenEnv && !!token && constantTimeEqual(token, backupTokenEnv.trim())) ||
+      (!!serviceRoleKey && !!token && constantTimeEqual(token, serviceRoleKey.trim()))
 
     if (!isValidToken) {
       return new Response(
@@ -158,14 +160,14 @@ serve(async (req) => {
       headers: {
         ...corsHeaders,
         'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': 'attachment; filename="anymex_global_db.csv"',
+        'Content-Disposition': `attachment; filename="${HIKARU_BACKUP_FILENAME}"`,
         'X-Total-Count': String(allComments.length),
       },
     })
   } catch (err: any) {
     console.error('Backup table error:', err)
     return new Response(
-      JSON.stringify({ error: 'Failed to generate comments backup', details: err?.message || String(err) }),
+      JSON.stringify({ error: 'Failed to generate comments backup' }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }

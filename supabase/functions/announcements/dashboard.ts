@@ -1,4 +1,4 @@
-// Dashboard HTML/CSS/JS renderer for AnymeX Announcements Studio
+// Dashboard HTML/CSS/JS renderer for Hikaru Announcements Studio
 // Complete dark glassmorphic UI with zero emojis, SVG icons, Account Settings, and Delivery/Reader Analytics
 export function renderAnnouncementDashboard(): string {
   return `<!DOCTYPE html>
@@ -6,7 +6,7 @@ export function renderAnnouncementDashboard(): string {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AnymeX Announcement Studio</title>
+  <title>Hikaru Announcement Studio</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -963,7 +963,7 @@ export function renderAnnouncementDashboard(): string {
   <!-- Top Navigation Header -->
   <header>
     <div class="logo-group">
-      <div class="logo-badge" title="AnymeX Studio">
+      <div class="logo-badge" title="Hikaru Studio">
         <span class="icon" style="width:20px; height:20px;">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/>
@@ -975,7 +975,7 @@ export function renderAnnouncementDashboard(): string {
         </span>
       </div>
       <div>
-        <div class="brand-title">AnymeX Studio</div>
+        <div class="brand-title">Hikaru Studio</div>
         <div class="brand-sub">Announcement Broadcast & Staff Center</div>
       </div>
     </div>
@@ -995,7 +995,7 @@ export function renderAnnouncementDashboard(): string {
 
       <div class="user-profile-badge" id="userProfileBadge" style="display:none;" onclick="openAccountModal()" title="Account Settings & Security">
         <div class="user-avatar" id="headerAvatar">S</div>
-        <div class="user-name-text" id="headerUsername">Sheby</div>
+        <div class="user-name-text" id="headerUsername">Owner</div>
         <span class="role-badge role-owner" id="headerRoleBadge">OWNER</span>
         <button class="btn btn-secondary btn-sm" style="padding:3px 7px; margin-left:4px;" onclick="event.stopPropagation(); handleLogout()" title="Log out">
           <span class="icon" style="width:13px; height:13px;">
@@ -1073,7 +1073,7 @@ export function renderAnnouncementDashboard(): string {
         <!-- Title -->
         <div class="form-group">
           <label class="form-label">Announcement Title</label>
-          <input type="text" id="annTitle" class="form-control" placeholder="e.g., AnymeX v2.4.0 is now live" oninput="updatePreview()" maxlength="200">
+          <input type="text" id="annTitle" class="form-control" placeholder="e.g., Hikaru v1.0.0 is now live" oninput="updatePreview()" maxlength="200">
         </div>
 
         <!-- Short Description / Notification Text -->
@@ -1183,14 +1183,14 @@ export function renderAnnouncementDashboard(): string {
               <span class="preview-category-tag" id="previewTag">GENERAL</span>
               <span style="font-size:11.5px; color:var(--text-muted);">Just now</span>
             </div>
-            <div class="preview-title" id="previewTitle">AnymeX Announcement Title</div>
+            <div class="preview-title" id="previewTitle">Hikaru Announcement Title</div>
             <div class="preview-meta">
               <span id="previewAuthor" style="display:inline-flex; align-items:center; gap:5px;">
                 <span class="icon" style="width:13px; height:13px;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
-                Sheby (Owner)
+                Hikaru Owner
               </span>
               <span>•</span>
-              <span>AnymeX Official</span>
+              <span>Hikaru Official</span>
             </div>
             <div class="preview-content" id="previewBody">
               Formatted markdown content, media images, and GIFs will appear here in real time...
@@ -1204,7 +1204,7 @@ export function renderAnnouncementDashboard(): string {
             </div>
             <div style="flex:1;">
               <div style="font-size:10.5px; color:var(--text-muted); font-weight:600; text-transform:uppercase; letter-spacing:0.5px;">Push Notification Preview</div>
-              <div id="notifTitlePreview" style="font-size:13px; font-weight:700; color:#fff;">AnymeX Announcement</div>
+              <div id="notifTitlePreview" style="font-size:13px; font-weight:700; color:#fff;">Hikaru Announcement</div>
               <div id="notifBodyPreview" style="font-size:12px; color:var(--text-secondary); line-height:1.4;">Notification preview summary...</div>
             </div>
           </div>
@@ -1273,18 +1273,23 @@ export function renderAnnouncementDashboard(): string {
 
         <div class="form-group">
           <label class="form-label">Master Username</label>
-          <input type="text" id="setupUsername" class="form-control" value="Sheby" readonly style="opacity:0.85;">
+          <input type="text" id="setupUsername" class="form-control" value="hikaru">
         </div>
 
         <div class="form-group">
           <label class="form-label">Display Name</label>
-          <input type="text" id="setupDisplayName" class="form-control" value="Sheby">
+          <input type="text" id="setupDisplayName" class="form-control" value="Hikaru">
         </div>
 
         <div class="form-group">
-          <label class="form-label">Linked AniList User ID</label>
-          <input type="text" id="setupLinkedId" class="form-control" value="5724017">
-          <span style="font-size:11px; color:var(--text-muted);">Links your profile and binds permissions automatically.</span>
+          <label class="form-label">Setup Key (DASHBOARD_SETUP_SECRET)</label>
+          <input type="password" id="setupSecretKey" class="form-control" placeholder="Enter DASHBOARD_SETUP_SECRET">
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">AniList OAuth Access Token (Protected Global Owner)</label>
+          <input type="password" id="setupOAuthToken" class="form-control" placeholder="Enter verified AniList OAuth token for anilist:7681631">
+          <span style="font-size:11px; color:var(--text-muted);">Live-verified against AniList OAuth. Owner identity is derived strictly from the verified token.</span>
         </div>
 
         <div class="form-group">
@@ -1329,7 +1334,7 @@ export function renderAnnouncementDashboard(): string {
       <div class="modal-body">
         <div class="form-group">
           <label class="form-label">Username</label>
-          <input type="text" id="loginUsername" class="form-control" placeholder="e.g., Sheby" autofocus>
+          <input type="text" id="loginUsername" class="form-control" placeholder="e.g., hikaru" autofocus>
         </div>
         <div class="form-group">
           <label class="form-label">Password</label>
@@ -1365,13 +1370,13 @@ export function renderAnnouncementDashboard(): string {
           <div style="display:flex; gap:14px; align-items:center; margin-bottom:14px;">
             <div class="user-avatar" id="accountAvatarPreview" style="width:48px; height:48px; font-size:18px;">S</div>
             <div style="flex:1;">
-              <div id="accountUsernameDisplay" style="font-weight:700; font-size:15px; color:#fff;">Sheby</div>
+              <div id="accountUsernameDisplay" style="font-weight:700; font-size:15px; color:#fff;">hikaru</div>
               <div id="accountRoleDisplay" style="font-size:11.5px; color:var(--text-muted);">Role: Owner</div>
             </div>
           </div>
           <div class="form-group" style="margin-bottom:10px;">
             <label class="form-label">Display Name</label>
-            <input type="text" id="accDisplayName" class="form-control" placeholder="e.g. Sheby">
+            <input type="text" id="accDisplayName" class="form-control" placeholder="e.g. Hikaru Owner">
           </div>
           <div class="form-group" style="margin-bottom:12px;">
             <label class="form-label">Avatar URL (Optional)</label>
@@ -1545,7 +1550,7 @@ export function renderAnnouncementDashboard(): string {
             </div>
             <div class="form-group">
               <label class="form-label">Linked User ID (Optional)</label>
-              <input type="text" id="newStaffLinkedId" class="form-control" placeholder="e.g. 5724017">
+              <input type="text" id="newStaffLinkedId" class="form-control" placeholder="e.g. 123456">
             </div>
           </div>
           <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">
@@ -1673,9 +1678,71 @@ export function renderAnnouncementDashboard(): string {
       return Array.from(arr).map(x => chars[x % chars.length]).join('');
     }
 
+    // Safe HTML escaping & URL validation helpers (prevent stored/reflected XSS)
+    function escapeHtml(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function safeHttpUrl(value) {
+      if (!value) return '';
+      const trimmed = String(value).trim();
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          return parsed.href;
+        }
+      } catch (_e) {
+        return '';
+      }
+      return '';
+    }
+
+    function safeRoleSlug(role) {
+      return String(role || 'user').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    }
+
+    // Delegated click handlers (no inline onclick string interpolation)
+    document.addEventListener('click', function(event) {
+      const target = event.target;
+      if (!target || typeof target.closest !== 'function') return;
+
+      const spoiler = target.closest('.spoiler[data-spoiler]');
+      if (spoiler) {
+        spoiler.classList.toggle('revealed');
+        return;
+      }
+
+      const deleteStaffBtn = target.closest('button[data-action="delete-staff"]');
+      if (deleteStaffBtn) {
+        const staffId = Number(deleteStaffBtn.getAttribute('data-staff-id'));
+        const staffUsername = deleteStaffBtn.getAttribute('data-staff-username') || '';
+        if (Number.isFinite(staffId)) deleteStaffMember(staffId, staffUsername);
+        return;
+      }
+
+      const analyticsBtn = target.closest('button[data-action="open-analytics"]');
+      if (analyticsBtn) {
+        const annId = Number(analyticsBtn.getAttribute('data-ann-id'));
+        const annTitle = analyticsBtn.getAttribute('data-ann-title') || '';
+        if (Number.isFinite(annId)) openAnalyticsModal(annId, annTitle);
+        return;
+      }
+
+      const deleteAnnBtn = target.closest('button[data-action="delete-ann"]');
+      if (deleteAnnBtn) {
+        const annId = Number(deleteAnnBtn.getAttribute('data-ann-id'));
+        if (Number.isFinite(annId)) deleteAnnouncement(annId);
+      }
+    });
+
     // Custom spoiler parser (||spoiler||)
     function parseSpoilers(text) {
-      return text.replace(/\\|\\|([\\s\\S]+?)\\|\\|/g, '<span class="spoiler" onclick="this.classList.toggle(\\'revealed\\')">$1</span>');
+      return text.replace(/\\|\\|([\\s\\S]+?)\\|\\|/g, '<span class="spoiler" data-spoiler="1">$1</span>');
     }
 
     function setCategory(el, cat) {
@@ -1686,7 +1753,7 @@ export function renderAnnouncementDashboard(): string {
     }
 
     function updatePreview() {
-      const title = document.getElementById('annTitle').value.trim() || 'AnymeX Announcement Title';
+      const title = document.getElementById('annTitle').value.trim() || 'Hikaru Announcement Title';
       const shortDesc = document.getElementById('annShortDesc').value.trim() || 'Notification preview summary...';
       const rawContent = document.getElementById('annContent').value.trim() || 'Formatted markdown content, media images, and GIFs will appear here in real time...';
 
@@ -1696,19 +1763,21 @@ export function renderAnnouncementDashboard(): string {
       document.getElementById('notifBodyPreview').innerText = shortDesc || title;
 
       if (currentUser) {
-        document.getElementById('previewAuthor').innerHTML = '<span class="icon" style="width:13px; height:13px;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span> ' + (currentUser.display_name || currentUser.username) + ' (' + currentUser.role.toUpperCase() + ')';
+        document.getElementById('previewAuthor').innerHTML = '<span class="icon" style="width:13px; height:13px;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span> ' + escapeHtml(currentUser.display_name || currentUser.username) + ' (' + escapeHtml(String(currentUser.role || '').toUpperCase()) + ')';
       }
 
       try {
         const parsedMd = marked.parse(rawContent);
         const withSpoilers = parseSpoilers(parsedMd);
         const cleanHtml = DOMPurify.sanitize(withSpoilers, {
-          ADD_TAGS: ['span', 'img', 'iframe'],
-          ADD_ATTR: ['target', 'rel', 'class', 'onclick', 'width', 'height']
+          ADD_TAGS: ['span', 'img'],
+          ADD_ATTR: ['target', 'rel', 'class', 'data-spoiler', 'width', 'height'],
+          FORBID_TAGS: ['iframe', 'object', 'embed', 'script', 'style'],
+          FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover']
         });
         document.getElementById('previewBody').innerHTML = cleanHtml;
       } catch (err) {
-        document.getElementById('previewBody').innerHTML = '<p>' + rawContent + '</p>';
+        document.getElementById('previewBody').innerHTML = '<p>' + escapeHtml(rawContent) + '</p>';
       }
     }
 
@@ -1762,12 +1831,18 @@ export function renderAnnouncementDashboard(): string {
     }
 
     function testAccountAvatarPreview() {
-      const url = document.getElementById('accAvatarUrl').value.trim();
+      const url = safeHttpUrl(document.getElementById('accAvatarUrl').value.trim());
       const preview = document.getElementById('accountAvatarPreview');
-      if (url && (url.startsWith('http://') || url.startsWith('https://'))) {
-        preview.innerHTML = '<img src="' + url + '" alt="Avatar" onerror="this.onerror=null; this.parentElement.innerText=\\'' + (currentUser?.username?.charAt(0).toUpperCase() || 'S') + '\\';">';
+      const fallbackInitial = (currentUser?.username?.charAt(0).toUpperCase() || 'S');
+      preview.textContent = '';
+      if (url) {
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = 'Avatar';
+        img.addEventListener('error', () => { preview.textContent = fallbackInitial; }, { once: true });
+        preview.appendChild(img);
       } else {
-        preview.innerHTML = currentUser?.username?.charAt(0).toUpperCase() || 'S';
+        preview.textContent = fallbackInitial;
       }
     }
 
@@ -1780,7 +1855,7 @@ export function renderAnnouncementDashboard(): string {
     }
 
     async function submitUpdateProfile() {
-      const token = localStorage.getItem('anymex_session_token');
+      const token = localStorage.getItem('hikaru_session_token');
       if (!token) return;
 
       const displayName = document.getElementById('accDisplayName').value.trim();
@@ -1811,7 +1886,7 @@ export function renderAnnouncementDashboard(): string {
     }
 
     async function submitChangePassword() {
-      const token = localStorage.getItem('anymex_session_token');
+      const token = localStorage.getItem('hikaru_session_token');
       if (!token) return;
 
       const current_password = document.getElementById('accCurrentPass').value;
@@ -1826,8 +1901,8 @@ export function renderAnnouncementDashboard(): string {
         showToast('New passwords do not match.', 'error');
         return;
       }
-      if (new_password.length < 6) {
-        showToast('Password must be at least 6 characters.', 'error');
+      if (new_password.length < 8) {
+        showToast('Password must be at least 8 characters.', 'error');
         return;
       }
 
@@ -1845,6 +1920,9 @@ export function renderAnnouncementDashboard(): string {
         if (!res.ok || data.error) {
           showToast(data.error || 'Failed to change password', 'error');
         } else {
+          if (data.token) {
+            localStorage.setItem('hikaru_session_token', data.token);
+          }
           showToast('Password changed successfully!', 'success');
           document.getElementById('accCurrentPass').value = '';
           document.getElementById('accNewPass').value = '';
@@ -1857,7 +1935,7 @@ export function renderAnnouncementDashboard(): string {
 
     // Analytics Modal
     async function openAnalyticsModal(announcementId, announcementTitle) {
-      const token = localStorage.getItem('anymex_session_token');
+      const token = localStorage.getItem('hikaru_session_token');
       if (!token) {
         showToast('Please log in to view analytics.', 'error');
         openLoginModal();
@@ -1880,7 +1958,7 @@ export function renderAnnouncementDashboard(): string {
         const data = await res.json();
 
         if (!res.ok || !data.analytics) {
-          document.getElementById('readersListContainer').innerHTML = '<div class="empty-state" style="color:var(--danger)">' + (data.error || 'Failed to load analytics') + '</div>';
+          document.getElementById('readersListContainer').innerHTML = '<div class="empty-state" style="color:var(--danger)">' + escapeHtml(data.error || 'Failed to load analytics') + '</div>';
           return;
         }
 
@@ -1895,35 +1973,38 @@ export function renderAnnouncementDashboard(): string {
         renderReadersList(currentAnalyticsReaders);
 
       } catch (err) {
-        document.getElementById('readersListContainer').innerHTML = '<div class="empty-state" style="color:var(--danger)">Error loading analytics: ' + err.message + '</div>';
+        document.getElementById('readersListContainer').innerHTML = '<div class="empty-state" style="color:var(--danger)">Error loading analytics: ' + escapeHtml(err && err.message ? err.message : 'Unknown error') + '</div>';
       }
     }
 
     function renderReadersList(readers) {
       const container = document.getElementById('readersListContainer');
       if (!readers || readers.length === 0) {
-        container.innerHTML = '<div class="empty-state">No users have marked this announcement as read yet. Readers appear here when users view this announcement in the AnymeX app.</div>';
+        container.innerHTML = '<div class="empty-state">No users have marked this announcement as read yet. Readers appear here when users view this announcement in the Hikaru app.</div>';
         return;
       }
 
       container.innerHTML = readers.map(r => {
-        const initial = (r.username || 'U').charAt(0).toUpperCase();
-        const avatarHtml = r.avatar 
-          ? '<img src="' + r.avatar + '" alt="' + r.username + '" onerror="this.onerror=null; this.parentElement.innerText=\\'' + initial + '\\';">'
+        const initial = escapeHtml((r.username || 'U').charAt(0).toUpperCase());
+        const safeAvatar = safeHttpUrl(r.avatar);
+        const safeUsername = escapeHtml(r.username || 'User');
+        const safeUserId = escapeHtml(r.user_id || '');
+        const avatarHtml = safeAvatar
+          ? '<img src="' + escapeHtml(safeAvatar) + '" alt="' + safeUsername + '">'
           : initial;
         
-        const dateStr = r.read_at ? new Date(r.read_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Recently';
-        const clientBadge = r.client_type ? '<span style="font-size:10px; padding:1px 6px; border-radius:10px; background:rgba(255,255,255,0.06); color:var(--text-muted);">' + r.client_type.toUpperCase() + '</span>' : '';
+        const dateStr = escapeHtml(r.read_at ? new Date(r.read_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Recently');
+        const clientBadge = r.client_type ? '<span style="font-size:10px; padding:1px 6px; border-radius:10px; background:rgba(255,255,255,0.06); color:var(--text-muted);">' + escapeHtml(String(r.client_type).toUpperCase()) + '</span>' : '';
 
         return '<div class="reader-row">' +
           '<div class="reader-info">' +
             '<div class="reader-avatar">' + avatarHtml + '</div>' +
             '<div>' +
               '<div style="font-weight:600; font-size:13px; color:#fff; display:flex; align-items:center; gap:6px;">' +
-                (r.username || 'User') +
+                safeUsername +
                 clientBadge +
               '</div>' +
-              '<div style="font-size:11px; color:var(--text-muted);">ID: ' + r.user_id + '</div>' +
+              '<div style="font-size:11px; color:var(--text-muted);">ID: ' + safeUserId + '</div>' +
             '</div>' +
           '</div>' +
           '<div style="font-size:11.5px; color:var(--text-secondary);">' + dateStr + '</div>' +
@@ -1964,7 +2045,7 @@ export function renderAnnouncementDashboard(): string {
 
     // Auth API
     async function checkAuthStatus() {
-      const token = localStorage.getItem('anymex_session_token');
+      const token = localStorage.getItem('hikaru_session_token');
       try {
         const headers = {};
         if (token) headers['Authorization'] = 'Bearer ' + token;
@@ -1999,10 +2080,17 @@ export function renderAnnouncementDashboard(): string {
       document.getElementById('headerUsername').innerText = user.display_name || user.username;
       
       const avatarEl = document.getElementById('headerAvatar');
-      if (user.avatar_url) {
-        avatarEl.innerHTML = '<img src="' + user.avatar_url + '" alt="Avatar" onerror="this.onerror=null; this.parentElement.innerText=\\'' + (user.username.charAt(0).toUpperCase()) + '\\';">';
+      const safeHeaderAvatar = safeHttpUrl(user.avatar_url);
+      const fallbackHeaderInitial = (user.display_name || user.username || 'U').charAt(0).toUpperCase();
+      avatarEl.textContent = '';
+      if (safeHeaderAvatar) {
+        const img = document.createElement('img');
+        img.src = safeHeaderAvatar;
+        img.alt = 'Avatar';
+        img.addEventListener('error', () => { avatarEl.textContent = fallbackHeaderInitial; }, { once: true });
+        avatarEl.appendChild(img);
       } else {
-        avatarEl.innerText = (user.display_name || user.username).charAt(0).toUpperCase();
+        avatarEl.textContent = fallbackHeaderInitial;
       }
 
       const roleBadge = document.getElementById('headerRoleBadge');
@@ -2027,11 +2115,20 @@ export function renderAnnouncementDashboard(): string {
     async function submitMasterSetup() {
       const username = document.getElementById('setupUsername').value.trim();
       const displayName = document.getElementById('setupDisplayName').value.trim();
-      const linkedId = document.getElementById('setupLinkedId').value.trim();
+      const oauthToken = document.getElementById('setupOAuthToken').value.trim();
       const password = document.getElementById('setupPassword').value;
+      const setupKey = document.getElementById('setupSecretKey').value.trim();
 
-      if (!password || password.length < 6) {
-        showToast('Password must be at least 6 characters long.', 'error');
+      if (!setupKey) {
+        showToast('DASHBOARD_SETUP_SECRET Setup Key is required to initialize the Master account.', 'error');
+        return;
+      }
+      if (!oauthToken) {
+        showToast('Verified AniList OAuth Access Token is required to initialize the Master account.', 'error');
+        return;
+      }
+      if (!password || password.length < 8) {
+        showToast('Password must be at least 8 characters long.', 'error');
         return;
       }
 
@@ -2042,12 +2139,16 @@ export function renderAnnouncementDashboard(): string {
       try {
         const res = await fetch('/functions/v1/announcements/auth/setup', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-setup-key': setupKey,
+            'Authorization': 'Bearer ' + oauthToken
+          },
           body: JSON.stringify({
-            username: username || 'Sheby',
-            display_name: displayName || 'Sheby',
-            linked_user_id: linkedId || '5724017',
-            linked_client_type: 'anilist',
+            username: username || 'hikaru',
+            display_name: displayName || 'Hikaru',
+            client_type: 'anilist',
+            setup_key: setupKey,
             password: password
           })
         });
@@ -2056,11 +2157,11 @@ export function renderAnnouncementDashboard(): string {
         if (!res.ok || data.error) {
           showToast('Setup failed: ' + (data.error || res.statusText), 'error');
         } else {
-          localStorage.setItem('anymex_session_token', data.token);
+          localStorage.setItem('hikaru_session_token', data.token);
           currentUser = data.user;
           updateHeaderUserUI(data.user);
           closeSetupModal();
-          showToast('Master Owner account initialized successfully! Welcome, Sheby.', 'success');
+          showToast('Master Owner account initialized successfully!', 'success');
           loadHistory();
         }
       } catch (err) {
@@ -2095,7 +2196,7 @@ export function renderAnnouncementDashboard(): string {
         if (!res.ok || data.error) {
           showToast(data.error || 'Invalid credentials', 'error');
         } else {
-          localStorage.setItem('anymex_session_token', data.token);
+          localStorage.setItem('hikaru_session_token', data.token);
           currentUser = data.user;
           updateHeaderUserUI(data.user);
           closeLoginModal();
@@ -2112,7 +2213,7 @@ export function renderAnnouncementDashboard(): string {
 
     async function handleLogout() {
       if (!confirm('Are you sure you want to log out?')) return;
-      const token = localStorage.getItem('anymex_session_token');
+      const token = localStorage.getItem('hikaru_session_token');
       try {
         if (token) {
           await fetch('/functions/v1/announcements/auth/logout', {
@@ -2122,7 +2223,7 @@ export function renderAnnouncementDashboard(): string {
         }
       } catch (_) {}
 
-      localStorage.removeItem('anymex_session_token');
+      localStorage.removeItem('hikaru_session_token');
       currentUser = null;
       updateHeaderGuestUI();
       openLoginModal();
@@ -2144,7 +2245,7 @@ export function renderAnnouncementDashboard(): string {
     }
 
     async function loadStaffList() {
-      const token = localStorage.getItem('anymex_session_token');
+      const token = localStorage.getItem('hikaru_session_token');
       const tbody = document.getElementById('staffTableBody');
       tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--text-muted);">Loading staff members...</td></tr>';
 
@@ -2155,25 +2256,32 @@ export function renderAnnouncementDashboard(): string {
         const data = await res.json();
 
         if (!res.ok || !data.staff) {
-          tbody.innerHTML = '<tr><td colspan="5" style="color:var(--danger); text-align:center;">Failed to load staff: ' + (data.error || '') + '</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="5" style="color:var(--danger); text-align:center;">Failed to load staff: ' + escapeHtml(data.error || '') + '</td></tr>';
           return;
         }
 
         tbody.innerHTML = data.staff.map(member => {
-          const linkedText = member.linked_user_id ? (member.linked_client_type || 'anilist') + ': ' + member.linked_user_id : '<span style="color:var(--text-muted)">None</span>';
-          const createdStr = member.created_at ? new Date(member.created_at).toLocaleDateString() : '-';
+          const linkedText = member.linked_user_id
+            ? escapeHtml((member.linked_client_type || 'anilist') + ': ' + member.linked_user_id)
+            : '<span style="color:var(--text-muted)">None</span>';
+          const createdStr = escapeHtml(member.created_at ? new Date(member.created_at).toLocaleDateString() : '-');
           const isOwner = member.role === 'owner';
+          const safeDisplay = escapeHtml(member.display_name || member.username);
+          const safeUsername = escapeHtml(member.username);
+          const roleClass = safeRoleSlug(member.role);
+          const roleLabel = escapeHtml(String(member.role || '').toUpperCase().replace('_', ' '));
+          const safeId = Number(member.id) || 0;
 
           return '<tr>' +
             '<td>' +
-              '<div style="font-weight:600; color:#fff;">' + (member.display_name || member.username) + '</div>' +
-              '<div style="font-size:11px; color:var(--text-muted);">@' + member.username + '</div>' +
+              '<div style="font-weight:600; color:#fff;">' + safeDisplay + '</div>' +
+              '<div style="font-size:11px; color:var(--text-muted);">@' + safeUsername + '</div>' +
             '</td>' +
-            '<td><span class="role-badge role-' + member.role + '">' + member.role.toUpperCase().replace('_', ' ') + '</span></td>' +
+            '<td><span class="role-badge role-' + roleClass + '">' + roleLabel + '</span></td>' +
             '<td>' + linkedText + '</td>' +
             '<td style="color:var(--text-muted); font-size:12px;">' + createdStr + '</td>' +
             '<td style="text-align:right;">' +
-              (isOwner ? '<span style="font-size:11px; color:var(--text-muted)">Master</span>' : '<button class="btn btn-danger btn-sm" onclick="deleteStaffMember(' + member.id + ', \\'' + member.username + '\\')">Remove</button>') +
+              (isOwner ? '<span style="font-size:11px; color:var(--text-muted)">Master</span>' : '<button class="btn btn-danger btn-sm" data-action="delete-staff" data-staff-id="' + safeId + '" data-staff-username="' + safeUsername + '">Remove</button>') +
             '</td>' +
           '</tr>';
         }).join('');
@@ -2196,7 +2304,7 @@ export function renderAnnouncementDashboard(): string {
         return;
       }
 
-      const token = localStorage.getItem('anymex_session_token');
+      const token = localStorage.getItem('hikaru_session_token');
       try {
         const res = await fetch('/functions/v1/announcements/staff', {
           method: 'POST',
@@ -2229,7 +2337,7 @@ export function renderAnnouncementDashboard(): string {
 
     async function deleteStaffMember(id, username) {
       if (!confirm('Are you sure you want to remove staff member @' + username + '?')) return;
-      const token = localStorage.getItem('anymex_session_token');
+      const token = localStorage.getItem('hikaru_session_token');
 
       try {
         const res = await fetch('/functions/v1/announcements/staff/' + id, {
@@ -2321,7 +2429,7 @@ export function renderAnnouncementDashboard(): string {
 
     // Broadcast Announcement Action
     async function confirmBroadcast() {
-      const token = localStorage.getItem('anymex_session_token');
+      const token = localStorage.getItem('hikaru_session_token');
       if (!token) {
         showToast('You must be logged in to broadcast announcements.', 'error');
         openLoginModal();
@@ -2358,7 +2466,7 @@ export function renderAnnouncementDashboard(): string {
             'Authorization': 'Bearer ' + token
           },
           body: JSON.stringify({
-            app_id: 'anymex',
+            app_id: 'hikaru',
             title: title,
             short_description: shortDesc,
             full_content: content,
@@ -2392,11 +2500,11 @@ export function renderAnnouncementDashboard(): string {
       grid.innerHTML = '<div style="color:var(--text-muted); font-size:13px; text-align:center; padding:20px;">Loading announcements...</div>';
 
       try {
-        const response = await fetch('/functions/v1/announcements?app_id=anymex&limit=50');
+        const response = await fetch('/functions/v1/announcements?app_id=hikaru&limit=50');
         const data = await response.json();
 
         if (!response.ok || !data.announcements) {
-          grid.innerHTML = '<div style="color:var(--danger); font-size:13px; text-align:center; padding:20px;">Failed to load announcements: ' + (data.error || '') + '</div>';
+          grid.innerHTML = '<div style="color:var(--danger); font-size:13px; text-align:center; padding:20px;">Failed to load announcements: ' + escapeHtml(data.error || '') + '</div>';
           return;
         }
 
@@ -2441,11 +2549,13 @@ export function renderAnnouncementDashboard(): string {
       }
 
       grid.innerHTML = list.map(ann => {
-        const dateStr = ann.published_at ? new Date(ann.published_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'Draft';
-        const cat = (ann.category || 'general').toUpperCase();
+        const dateStr = escapeHtml(ann.published_at ? new Date(ann.published_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'Draft');
+        const cat = escapeHtml((ann.category || 'general').toUpperCase());
         const isPinned = ann.pinned === true;
-
-        const safeTitle = (ann.title || '').replace(/'/g, "\\\\'");
+        const safeTitle = escapeHtml(ann.title || '');
+        const safeDesc = escapeHtml(ann.short_description || '');
+        const safeViews = Number(ann.view_count) || 0;
+        const safeAnnId = Number(ann.id) || 0;
 
         return '<div class="history-card">' +
           '<div class="history-card-header">' +
@@ -2456,21 +2566,21 @@ export function renderAnnouncementDashboard(): string {
             '<span style="font-size:11px; color:var(--text-muted);">' + dateStr + '</span>' +
           '</div>' +
           '<div>' +
-            '<div style="font-size:14px; font-weight:700; color:#fff; margin-bottom:3px;">' + (ann.title || '') + '</div>' +
-            '<div style="font-size:12px; color:var(--text-secondary); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; line-height:1.45;">' + (ann.short_description || '') + '</div>' +
+            '<div style="font-size:14px; font-weight:700; color:#fff; margin-bottom:3px;">' + safeTitle + '</div>' +
+            '<div style="font-size:12px; color:var(--text-secondary); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; line-height:1.45;">' + safeDesc + '</div>' +
           '</div>' +
           '<div class="history-card-footer">' +
             '<div style="display:flex; gap:12px; align-items:center;">' +
               '<span class="stat-pill" title="Total Views">' +
                 '<span class="icon" style="width:12px; height:12px;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></span> ' +
-                (ann.view_count || 0) +
+                safeViews +
               '</span>' +
-              '<button class="btn btn-secondary btn-sm" style="font-size:11px; padding:2px 8px;" onclick="openAnalyticsModal(' + ann.id + ', \\'' + safeTitle + '\\')">' +
+              '<button class="btn btn-secondary btn-sm" style="font-size:11px; padding:2px 8px;" data-action="open-analytics" data-ann-id="' + safeAnnId + '" data-ann-title="' + safeTitle + '">' +
                 '<span class="icon" style="width:11px; height:11px; color:var(--accent);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/></svg></span> ' +
                 'Analytics' +
               '</button>' +
             '</div>' +
-            '<button class="btn btn-danger btn-sm" style="font-size:11px; padding:2px 8px;" onclick="deleteAnnouncement(' + ann.id + ')">' +
+            '<button class="btn btn-danger btn-sm" style="font-size:11px; padding:2px 8px;" data-action="delete-ann" data-ann-id="' + safeAnnId + '">' +
               '<span class="icon" style="width:11px; height:11px;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg></span> ' +
               'Delete' +
             '</button>' +
@@ -2480,7 +2590,7 @@ export function renderAnnouncementDashboard(): string {
     }
 
     async function deleteAnnouncement(id) {
-      const token = localStorage.getItem('anymex_session_token');
+      const token = localStorage.getItem('hikaru_session_token');
       if (!token) {
         showToast('You must be logged in to delete announcements.', 'error');
         openLoginModal();
