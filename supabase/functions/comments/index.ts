@@ -27,7 +27,19 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
-const FIELDS_TO_STRIP = ['ip_address', 'user_agent']
+const FIELDS_TO_STRIP = [
+  'ip_address',
+  'user_agent',
+  'reports',
+  'report_status',
+  'reported',
+  'report_count',
+  'moderated_by',
+  'moderation_reason',
+  'moderation_action',
+  'moderated_at',
+  'deleted_by',
+]
 
 function stripSensitiveFields(obj: any): any {
   if (!obj) return obj

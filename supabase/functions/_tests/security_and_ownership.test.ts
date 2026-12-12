@@ -1829,3 +1829,416 @@ registerTest('Phase 2 regression: Discord handlers use platform_type, staff-gate
   assert(sql053.includes('BEFORE INSERT OR UPDATE OR DELETE ON public.config'), '053 must guard INSERT as well as UPDATE/DELETE on config.owner_users')
   assert(sql053.includes("Cannot reassign provider or user_id of protected global owner user record"), '053 must prevent reassigning anilist:7681631 row identity')
 })
+
+
+registerTest('final-audit blocker: verifyAdmin strictly rejects SUPABASE_SERVICE_ROLE_KEY via all headers, body fields, and Bearer', async () => {
+  const sb = createMockSupabase()
+  const deps = makeDeps(sb)
+
+  // Bootstrap legitimate Global Owner first
+  const setupRes = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/setup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-setup-key': TEST_ENV.DASHBOARD_SETUP_SECRET,
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({
+        client_type: 'anilist',
+        username: 'hikaru_owner',
+        password: 'ValidPassword#2026',
+      }),
+    }),
+    deps
+  )
+  assertEquals(setupRes.status, 201)
+  const ownerSession = (await setupRes.json()).token
+
+  // Create one staff member so PATCH/DELETE targets exist
+  const createStaffRes = await handleAnnouncementsRequest(
+    new Request(`${BASE}/staff`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerSession}`,
+      },
+      body: JSON.stringify({
+        username: 'mod_alpha',
+        password: 'ModPassword#2026',
+        role: 'moderator',
+        linked_client_type: 'mal',
+        linked_user_id: '5555',
+      }),
+    }),
+    deps
+  )
+  assertEquals(createStaffRes.status, 201)
+  const modId = (await createStaffRes.json()).staff.id
+
+  const svcKey = TEST_ENV.SUPABASE_SERVICE_ROLE_KEY
+
+  // Attempt 1: x-admin-key header with SUPABASE_SERVICE_ROLE_KEY on staff & announcement endpoints
+  for (const [method, path, body] of [
+    ['GET', '/staff', undefined],
+    ['POST', '/staff', { username: 'evil_owner', password: 'EvilPassword#2026', role: 'owner' }],
+    ['PATCH', `/staff/${modId}`, { role: 'owner' }],
+    ['DELETE', `/staff/${modId}`, undefined],
+    ['POST', '', { title: 'Spoofed', short_description: 'Spoofed', full_content: 'Spoofed' }],
+    ['GET', '?status=all', undefined],
+  ] as Array<[string, string, unknown]>) {
+    const res = await handleAnnouncementsRequest(
+      new Request(`${BASE}${path}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-key': svcKey,
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      }),
+      deps
+    )
+    assert(
+      res.status === 401 || res.status === 403,
+      `x-admin-key=SERVICE_ROLE must be rejected on ${method} ${path}, got ${res.status}`
+    )
+  }
+
+  // Attempt 2: x-announcement-key header with SUPABASE_SERVICE_ROLE_KEY
+  const annKeyHeaderRes = await handleAnnouncementsRequest(
+    new Request(`${BASE}/staff`, {
+      method: 'GET',
+      headers: { 'x-announcement-key': svcKey },
+    }),
+    deps
+  )
+  assert(annKeyHeaderRes.status === 401 || annKeyHeaderRes.status === 403, `x-announcement-key=SERVICE_ROLE must be rejected, got ${annKeyHeaderRes.status}`)
+
+  // Attempt 3: Authorization: Bearer SUPABASE_SERVICE_ROLE_KEY
+  const bearerRes = await handleAnnouncementsRequest(
+    new Request(`${BASE}/staff`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${svcKey}` },
+    }),
+    deps
+  )
+  assert(bearerRes.status === 401 || bearerRes.status === 403, `Bearer SERVICE_ROLE must be rejected, got ${bearerRes.status}`)
+
+  // Attempt 4: JSON body admin_key / announcement_key with SUPABASE_SERVICE_ROLE_KEY
+  for (const field of ['admin_key', 'announcement_key']) {
+    const bodyKeyStaff = await handleAnnouncementsRequest(
+      new Request(`${BASE}/staff`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          [field]: svcKey,
+          username: 'evil_body_owner',
+          password: 'EvilPassword#2026',
+          role: 'owner',
+        }),
+      }),
+      deps
+    )
+    assert(bodyKeyStaff.status === 401 || bodyKeyStaff.status === 403, `body.${field}=SERVICE_ROLE must be rejected on POST /staff, got ${bodyKeyStaff.status}`)
+
+    const bodyKeyCreate = await handleAnnouncementsRequest(
+      new Request(`${BASE}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          [field]: svcKey,
+          title: 'Spoofed',
+          short_description: 'Spoofed',
+          full_content: 'Spoofed',
+        }),
+      }),
+      deps
+    )
+    assertEquals(bodyKeyCreate.status, 401, `body.${field}=SERVICE_ROLE must be rejected on POST /announcements`)
+  }
+
+  // Verify zero unauthorized state changes occurred
+  assertEquals(sb.tables.dashboard_users.length, 2)
+  assertEquals(sb.tables.announcements.length, 0)
+})
+
+registerTest('final-audit scoping: ANNOUNCEMENT_API_KEY and ADMIN_SECRET work for announcements (role=admin) and are strictly 403 on /staff', async () => {
+  const sb = createMockSupabase()
+  const annApiKey = 'test-dedicated-announcement-api-key-98765'
+  const deps = makeDeps(sb, { ...TEST_ENV, ANNOUNCEMENT_API_KEY: annApiKey })
+
+  // Seed one owner + one staff member via legitimate owner setup
+  const setupRes = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/setup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-setup-key': TEST_ENV.DASHBOARD_SETUP_SECRET,
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({
+        client_type: 'anilist',
+        username: 'hikaru_owner',
+        password: 'ValidPassword#2026',
+      }),
+    }),
+    deps
+  )
+  assertEquals(setupRes.status, 201)
+
+  for (const [headerName, secretVal] of [
+    ['x-announcement-key', annApiKey],
+    ['x-admin-key', TEST_ENV.ADMIN_SECRET],
+  ]) {
+    // Legitimate announcement creation works (scoped to role='admin')
+    const createRes = await handleAnnouncementsRequest(
+      new Request(`${BASE}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [headerName]: secretVal,
+        },
+        body: JSON.stringify({
+          app_id: 'hikaru',
+          title: `Release via ${headerName}`,
+          short_description: 'Automated release note',
+          full_content: 'Full release details',
+          publish: true,
+        }),
+      }),
+      deps
+    )
+    assertEquals(createRes.status, 201, `${headerName} should be allowed to create announcements`)
+
+    // Legitimate draft/all listing works
+    const listAllRes = await handleAnnouncementsRequest(
+      new Request(`${BASE}?status=all`, {
+        method: 'GET',
+        headers: { [headerName]: secretVal },
+      }),
+      deps
+    )
+    assertEquals(listAllRes.status, 200, `${headerName} should be allowed to list all announcements`)
+
+    // Owner-only /staff endpoints MUST return 403 (never 'owner')
+    for (const [method, path, payload] of [
+      ['GET', '/staff', undefined],
+      ['POST', '/staff', { username: 'escalated', password: 'EscPassword#2026', role: 'owner' }],
+      ['PATCH', '/staff/1', { role: 'moderator' }],
+      ['DELETE', '/staff/1', undefined],
+    ] as Array<[string, string, unknown]>) {
+      const staffRes = await handleAnnouncementsRequest(
+        new Request(`${BASE}${path}`, {
+          method,
+          headers: {
+            'Content-Type': 'application/json',
+            [headerName]: secretVal,
+          },
+          body: payload !== undefined ? JSON.stringify(payload) : undefined,
+        }),
+        deps
+      )
+      assertEquals(staffRes.status, 403, `${headerName} must get 403 on ${method} ${path}`)
+    }
+  }
+
+  // Malformed JSON on POST /announcements returns 400 (not 500)
+  const badJsonRes = await handleAnnouncementsRequest(
+    new Request(`${BASE}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-announcement-key': annApiKey,
+      },
+      body: '{invalid-json',
+    }),
+    deps
+  )
+  assertEquals(badJsonRes.status, 400)
+})
+
+registerTest('final-audit staff-lifecycle & session-hygiene: /auth/me omits token and reassigning linked staff revokes old Commentum role', async () => {
+  const sb = createMockSupabase({
+    commentum_users: [
+      { id: 101, commentum_client_type: 'mal', commentum_user_id: '4242', commentum_username: 'MalMod', commentum_user_role: 'user' },
+      { id: 102, commentum_client_type: 'simkl', commentum_user_id: '9999', commentum_username: 'SimklMod', commentum_user_role: 'user' },
+    ],
+  })
+  const deps = makeDeps(sb)
+
+  const setupRes = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/setup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-setup-key': TEST_ENV.DASHBOARD_SETUP_SECRET,
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({
+        client_type: 'anilist',
+        username: 'hikaru_owner',
+        password: 'ValidPassword#2026',
+      }),
+    }),
+    deps
+  )
+  assertEquals(setupRes.status, 201)
+  const ownerSession = (await setupRes.json()).token
+
+  // /auth/me must NOT echo back the raw session token
+  const meRes = await handleAnnouncementsRequest(
+    new Request(`${BASE}/auth/me`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${ownerSession}` },
+    }),
+    deps
+  )
+  assertEquals(meRes.status, 200)
+  const meBody = await meRes.json()
+  assertEquals(meBody.user.token, undefined, '/auth/me must omit raw session token')
+  assertEquals(meBody.user.role, 'owner')
+
+  // Create moderator linked to mal:4242
+  const createRes = await handleAnnouncementsRequest(
+    new Request(`${BASE}/staff`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerSession}`,
+      },
+      body: JSON.stringify({
+        username: 'mod_reassign',
+        password: 'ModPassword#2026',
+        role: 'moderator',
+        linked_client_type: 'mal',
+        linked_user_id: '4242',
+      }),
+    }),
+    deps
+  )
+  assertEquals(createRes.status, 201)
+  const staffId = (await createRes.json()).staff.id
+
+  const malBefore = sb.tables.commentum_users.find(
+    (u: Row) => u.commentum_client_type === 'mal' && u.commentum_user_id === '4242'
+  )
+  assertEquals(malBefore?.commentum_user_role, 'moderator')
+
+  // Reassign staff link to simkl:9999 -> old mal:4242 MUST be revoked back to 'user'
+  const patchRes = await handleAnnouncementsRequest(
+    new Request(`${BASE}/staff/${staffId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerSession}`,
+      },
+      body: JSON.stringify({
+        linked_client_type: 'simkl',
+        linked_user_id: '9999',
+      }),
+    }),
+    deps
+  )
+  assertEquals(patchRes.status, 200)
+
+  const malAfter = sb.tables.commentum_users.find(
+    (u: Row) => u.commentum_client_type === 'mal' && u.commentum_user_id === '4242'
+  )
+  const simklAfter = sb.tables.commentum_users.find(
+    (u: Row) => u.commentum_client_type === 'simkl' && u.commentum_user_id === '9999'
+  )
+  assertEquals(malAfter?.commentum_user_role, 'user', 'Previous linked identity must be demoted when staff link changes')
+  assertEquals(simklAfter?.commentum_user_role, 'moderator', 'New linked identity must receive synced role')
+  const modCfg = sb.tables.config.find((c: Row) => c.key === 'moderator_users')
+  const modList: string[] = modCfg ? JSON.parse(modCfg.value) : []
+  assert(!modList.includes('mal:4242'), 'Previous linked identity must be removed from config.moderator_users')
+  assert(modList.includes('simkl:9999'), 'New linked identity must be added to config.moderator_users')
+})
+
+registerTest('final-audit XSS & comment privacy: dashboard escapes untrusted HTML/URLs; 053 & media/comments protect private comment fields', async () => {
+  const dashSrc = await readRepoFile('supabase/functions/announcements/dashboard.ts')
+  const sql053 = await readRepoFile('supabase/migrations/053_hikaru_rls_and_security_hardening.sql')
+  const mediaSrc = await readRepoFile('supabase/functions/media/index.ts')
+  const commentsSrc = await readRepoFile('supabase/functions/comments/index.ts')
+
+  // Dashboard XSS defenses
+  assert(dashSrc.includes('function escapeHtml(value)'), 'dashboard.ts must define escapeHtml')
+  assert(dashSrc.includes('function safeHttpUrl(value)'), 'dashboard.ts must define safeHttpUrl')
+  assert(!dashSrc.includes("ADD_TAGS: ['span', 'img', 'iframe']"), 'DOMPurify must not allow iframe tags')
+  assert(!dashSrc.includes("'onclick', 'width'"), 'DOMPurify must not allow onclick attributes')
+  assert(dashSrc.includes("FORBID_TAGS: ['iframe', 'object', 'embed', 'script', 'style']"), 'DOMPurify must forbid dangerous tags')
+  assert(dashSrc.includes("FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover']"), 'DOMPurify must forbid inline event attrs')
+  assert(dashSrc.includes('<p>\' + escapeHtml(rawContent) + \'</p>'), 'Markdown catch fallback must escape rawContent')
+  assert(dashSrc.includes('data-action="delete-staff"'), 'Staff remove button must use data-* delegation instead of inline onclick')
+  assert(dashSrc.includes('data-action="open-analytics"'), 'Analytics button must use data-* delegation instead of inline onclick')
+  assert(!dashSrc.includes('onclick="deleteStaffMember('), 'No inline onclick interpolation for deleteStaffMember')
+  assert(!dashSrc.includes('onclick="openAnalyticsModal('), 'No inline onclick interpolation for openAnalyticsModal')
+
+  // Migration 053 column-level comments privacy + internal table revokes
+  assert(sql053.includes('REVOKE ALL ON public.comments FROM PUBLIC, anon, authenticated;'))
+  assert(sql053.includes('REVOKE ALL ON public.media_id_map FROM PUBLIC, anon, authenticated;'))
+  assert(sql053.includes('REVOKE ALL ON public.rate_limits FROM PUBLIC, anon, authenticated;'))
+
+  const commentsGrantMatch = sql053.match(/GRANT SELECT \(([\s\S]*?)\) ON public\.comments TO anon, authenticated;/)
+  assert(commentsGrantMatch !== null, '053 must have explicit column-level GRANT SELECT on public.comments')
+  const grantedCommentCols = commentsGrantMatch[1].split(',').map((s) => s.trim()).filter(Boolean)
+  for (const forbidden of [
+    'ip_address',
+    'user_agent',
+    'reports',
+    'report_status',
+    'reported',
+    'report_count',
+    'moderated',
+    'moderated_at',
+    'moderated_by',
+    'moderation_reason',
+    'moderation_action',
+    'deleted_by',
+    'deleted_at',
+    'edit_history',
+  ]) {
+    assert(
+      !grantedCommentCols.includes(forbidden),
+      `Private column "${forbidden}" must NOT be granted on public.comments to anon/authenticated`
+    )
+  }
+
+  // Edge Function public response stripping
+  for (const [name, src] of [['media/index.ts', mediaSrc], ['comments/index.ts', commentsSrc]]) {
+    for (const field of ['reports', 'report_status', 'moderated_by', 'moderation_reason', 'moderation_action', 'deleted_by']) {
+      assert(src.includes(`'${field}'`), `${name} FIELDS_TO_STRIP must include ${field}`)
+    }
+  }
+  assert(mediaSrc.includes('reports: [],'), 'media/index.ts must not expose parsed reports publicly')
+  assert(mediaSrc.includes('stripped.edit_history = null'), 'media/index.ts must clear edit_history on deleted comments')
+  assert(mediaSrc.includes('stripped.user_id = null'), 'media/index.ts must clear user_id on deleted comments')
+})
+
+registerTest('final-audit authz & anti-abuse: provider-scoped comment deletion, catalog check, ad points cap, and moderation fail-closed', async () => {
+  const usersSrc = await readRepoFile('supabase/functions/users/index.ts')
+  const pointsSrc = await readRepoFile('supabase/functions/points/index.ts')
+  const moderationSrc = await readRepoFile('supabase/functions/moderation/index.ts')
+  const routerSrc = await readRepoFile('supabase/functions/announcements/router.ts')
+
+  // router.ts verifyAdmin must NEVER reference SUPABASE_SERVICE_ROLE_KEY
+  const verifyStart = routerSrc.indexOf('async function verifyAdmin(')
+  assert(verifyStart !== -1)
+  const verifyBlock = routerSrc.slice(verifyStart, verifyStart + 3500)
+  assert(!verifyBlock.includes('SUPABASE_SERVICE_ROLE_KEY'), 'verifyAdmin must never reference SUPABASE_SERVICE_ROLE_KEY')
+
+  // users/index.ts delete_comment_id and delete_all_comments must scope by both user_id and client_type
+  const scopedDeleteMatches = usersSrc.match(/\.eq\('user_id', String\(target_user_id\)\)\s*\.in\('client_type', providerDbVariants\(target_client_type\)\)/g) || []
+  assert(scopedDeleteMatches.length >= 4, `Expected >= 4 provider-scoped comment deletion guards in users/index.ts, got ${scopedDeleteMatches.length}`)
+  assert(usersSrc.includes("JSON.stringify({ error: 'Customization not found' })"), 'handleUnlockCustomization must reject unknown catalog IDs with 404')
+
+  // points/index.ts claim_ad_points must enforce a server-side maximum cap
+  assert(pointsSrc.includes('max_points_per_ad_claim'), 'points/index.ts must read max_points_per_ad_claim cap')
+  assert(pointsSrc.includes("error: 'amount_exceeds_limit'"), 'points/index.ts must reject excessive client-supplied ad point claims')
+
+  // moderation/index.ts must enforce provider disambiguation across all 6 user moderation handlers
+  assert(moderationSrc.includes('async function resolveModerationTargets('), 'moderation/index.ts must define resolveModerationTargets')
+  const targetCalls = moderationSrc.match(/await resolveModerationTargets\(/g) || []
+  assertEquals(targetCalls.length, 6, 'All 6 user moderation handlers in moderation/index.ts must use resolveModerationTargets')
+  assert(moderationSrc.includes('Multiple providers found for target_user_id; specify target_client_type explicitly'))
+})

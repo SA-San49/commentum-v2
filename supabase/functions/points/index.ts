@@ -574,6 +574,31 @@ async function handleClaimAdPoints(supabase: any, params: any) {
     )
   }
 
+  if (isDeduct && numPoints > 1_000_000) {
+    return new Response(
+      JSON.stringify({ success: false, error: 'invalid_amount', message: 'points exceeds maximum single deduction' }),
+      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    )
+  }
+
+  // Enforce a strict server-side cap on client-supplied ad reward claims so a user
+  // cannot inject arbitrary points (e.g. points: 1000000000) into their balance.
+  if (isAdd && Number.isFinite(numPoints)) {
+    const adCfg = await getConfigs(supabase, ['points_per_ad', 'max_points_per_ad_claim'])
+    const pointsPerAd = Math.max(1, Number(adCfg.points_per_ad) || 10)
+    const maxPerClaim = Math.max(pointsPerAd, Number(adCfg.max_points_per_ad_claim) || 50)
+    if (numPoints > maxPerClaim) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: 'amount_exceeds_limit',
+          message: `Ad reward points cannot exceed the server-configured maximum (${maxPerClaim})`,
+        }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+  }
+
   const { data, error } = isDeduct
     ? await supabase.rpc('spend_points_once', {
         p_client_type: client_type,

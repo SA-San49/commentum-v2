@@ -105,8 +105,19 @@ jobs:
               'CREATE OR REPLACE FUNCTION public.get_public_user_points(',
               'CREATE OR REPLACE FUNCTION public.get_user_role(',
               '["anilist:7681631"]',
+              'REVOKE ALL ON public.comments FROM PUBLIC, anon, authenticated;',
+              'ON public.comments TO anon, authenticated;',
+              'REVOKE ALL ON public.media_id_map FROM PUBLIC, anon, authenticated;',
+              'REVOKE ALL ON public.rate_limits FROM PUBLIC, anon, authenticated;',
           ]:
               assert required in s053, f"Missing required hardening SQL in 053: {required}"
+
+          router_src = Path("supabase/functions/announcements/router.ts").read_text()
+          verify_start = router_src.index("async function verifyAdmin(")
+          verify_block = router_src[verify_start:verify_start + 3500]
+          assert "SUPABASE_SERVICE_ROLE_KEY" not in verify_block, (
+              "verifyAdmin() must never read or accept SUPABASE_SERVICE_ROLE_KEY"
+          )
 
           print(f"OK: {len(files)} migrations verified (0 duplicate prefixes, hardening invariants intact)")
           PY

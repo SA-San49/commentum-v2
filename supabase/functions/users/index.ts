@@ -392,7 +392,7 @@ async function handleWarnUser(supabase: any, params: any) {
 
   if (error) throw error
 
-  // If delete_comment_id is specified, delete comment and resolve its reports
+  // If delete_comment_id is specified, delete ONLY if it belongs to the moderated target identity
   if (delete_comment_id) {
     await supabase.from('comments').update({
       deleted: true,
@@ -403,7 +403,10 @@ async function handleWarnUser(supabase: any, params: any) {
       moderated_at: new Date().toISOString(),
       moderated_by: moderator_id,
       moderation_action: 'mod_warn_delete'
-    }).eq('id', delete_comment_id)
+    })
+      .eq('id', delete_comment_id)
+      .eq('user_id', String(target_user_id))
+      .in('client_type', providerDbVariants(target_client_type))
   }
 
   return new Response(
@@ -487,7 +490,7 @@ async function handleBanUser(supabase: any, params: any) {
 
   if (error) throw error
 
-  // If delete_comment_id is specified, delete comment and resolve its reports
+  // If delete_comment_id is specified, delete ONLY if it belongs to the moderated target identity
   if (delete_comment_id) {
     await supabase.from('comments').update({
       deleted: true,
@@ -498,10 +501,13 @@ async function handleBanUser(supabase: any, params: any) {
       moderated_at: new Date().toISOString(),
       moderated_by: moderator_id,
       moderation_action: 'mod_ban_delete'
-    }).eq('id', delete_comment_id)
+    })
+      .eq('id', delete_comment_id)
+      .eq('user_id', String(target_user_id))
+      .in('client_type', providerDbVariants(target_client_type))
   }
 
-  // If delete_all_comments is true, delete all comments from this user
+  // If delete_all_comments is true, delete ONLY comments belonging to this provider + user_id
   if (delete_all_comments) {
     await supabase.from('comments').update({
       deleted: true,
@@ -512,7 +518,9 @@ async function handleBanUser(supabase: any, params: any) {
       moderated_at: new Date().toISOString(),
       moderated_by: moderator_id,
       moderation_action: 'mod_ban_delete_all'
-    }).eq('user_id', String(target_user_id))
+    })
+      .eq('user_id', String(target_user_id))
+      .in('client_type', providerDbVariants(target_client_type))
   }
 
   const durationText = durationHours ? `${durationHours} hours` : 'Permanent'
@@ -674,7 +682,7 @@ async function handleMuteUser(supabase: any, params: any) {
 
   if (error) throw error
  
-  // If delete_comment_id is specified, delete comment and resolve its reports
+  // If delete_comment_id is specified, delete ONLY if it belongs to the moderated target identity
   if (delete_comment_id) {
     await supabase.from('comments').update({
       deleted: true,
@@ -685,7 +693,10 @@ async function handleMuteUser(supabase: any, params: any) {
       moderated_at: new Date().toISOString(),
       moderated_by: moderator_id,
       moderation_action: 'mod_mute_delete'
-    }).eq('id', delete_comment_id)
+    })
+      .eq('id', delete_comment_id)
+      .eq('user_id', String(target_user_id))
+      .in('client_type', providerDbVariants(target_client_type))
   }
 
   // Queue Discord notification for user mute in background
@@ -1407,14 +1418,21 @@ async function handleUnlockCustomization(supabase: any, params: any) {
     });
   }
 
-  // Check item points in customizations_catalog
+  // Check item points in customizations_catalog (must exist)
   const { data: item } = await supabase
     .from('customizations_catalog')
     .select('id, points_required, title')
     .eq('id', customization_id)
     .single();
 
-  const pointsRequired = item?.points_required || 0;
+  if (!item) {
+    return new Response(JSON.stringify({ error: 'Customization not found' }), {
+      status: 404,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+    });
+  }
+
+  const pointsRequired = Number(item.points_required) || 0;
 
   // If item is free (0 points), unlock immediately
   if (pointsRequired === 0) {

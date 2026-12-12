@@ -306,7 +306,45 @@ CREATE POLICY "Service role full access on comments"
   USING (true)
   WITH CHECK (true);
 
-REVOKE INSERT, UPDATE, DELETE ON public.comments FROM PUBLIC, anon, authenticated;
+-- Protect private moderation, reporter, and network metadata columns on public.comments.
+-- Revoke broad table-level SELECT and grant ONLY explicitly approved public columns to
+-- anon/authenticated. Edge Functions use service_role and retain full access.
+REVOKE ALL ON public.comments FROM PUBLIC, anon, authenticated;
+GRANT SELECT (
+  id,
+  created_at,
+  updated_at,
+  client_type,
+  user_id,
+  media_id,
+  content,
+  username,
+  user_avatar,
+  user_role,
+  media_type,
+  media_title,
+  media_year,
+  media_poster,
+  parent_id,
+  deleted,
+  pinned,
+  pinned_at,
+  locked,
+  locked_at,
+  edited,
+  edited_at,
+  edit_count,
+  upvotes,
+  downvotes,
+  vote_score,
+  tags,
+  translated_content,
+  original_language,
+  translated_at,
+  avatar_decoration,
+  banner_url
+) ON public.comments TO anon, authenticated;
+GRANT ALL ON public.comments TO service_role;
 
 -- commentum_users contains private moderator notes, shadow-ban flags, warning reasons,
 -- and IP metadata. Restrict direct PostgREST access to service_role (Edge Functions only).
@@ -341,6 +379,9 @@ CREATE POLICY "Service role full access on rate_limits"
   TO service_role
   USING (true)
   WITH CHECK (true);
+
+REVOKE ALL ON public.media_id_map FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.rate_limits FROM PUBLIC, anon, authenticated;
 
 -- ---------------------------------------------------------------------
 -- 7. REVOKE PUBLIC EXECUTE & LOCK search_path ON MUTATING SECURITY DEFINER RPCS

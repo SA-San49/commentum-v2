@@ -708,7 +708,8 @@ async function handleAuthMe(supabase: any, req: Request) {
   if (!session) {
     return jsonResponse({ error: 'Invalid or expired session' }, 401)
   }
-  return jsonResponse({ success: true, user: session })
+  const { token: _redactedToken, ...safeSession } = session
+  return jsonResponse({ success: true, user: safeSession })
 }
 
 async function handleChangePassword(supabase: any, req: Request) {
@@ -999,6 +1000,17 @@ async function handleUpdateStaff(
 
   // Keep provider-scoped Commentum role synchronized
   const effectiveRole = updatePayload.role || target.role
+  const prevProvider = normalizeProvider(target.linked_client_type)
+  const nextProvider = normalizeProvider(effectiveLinkedProvider)
+  const prevId = target.linked_user_id ? String(target.linked_user_id).trim() : ''
+  const nextId = effectiveLinkedId ? String(effectiveLinkedId).trim() : ''
+  const identityChanged = Boolean(prevId && prevProvider && (prevId !== nextId || prevProvider !== nextProvider))
+
+  // If staff member's linked provider identity was removed or reassigned, revoke old Commentum role
+  if (identityChanged && !isProtectedOwner(prevProvider, prevId)) {
+    await syncCommentumRole(supabase, target.role, prevProvider!, prevId, true)
+  }
+
   if (updatePayload.is_active === false && effectiveLinkedId && effectiveLinkedProvider) {
     await syncCommentumRole(supabase, effectiveRole, effectiveLinkedProvider, String(effectiveLinkedId), true)
   } else if (effectiveLinkedId && effectiveLinkedProvider && (updatePayload.role !== undefined || updatePayload.linked_user_id !== undefined || updatePayload.linked_client_type !== undefined || updatePayload.is_active === true)) {
@@ -1099,8 +1111,11 @@ async function verifyAdmin(
   const announcementKeyHeader = req.headers.get('x-announcement-key') || req.headers.get('x-admin-key')
   const dedicatedApiKey = getEnv('ANNOUNCEMENT_API_KEY')
   const customAdminSecret = getEnv('ADMIN_SECRET')
-  const serviceRoleKey = getEnv('SUPABASE_SERVICE_ROLE_KEY')
 
+  // Security: Never accept service-role keys as an end-user or dashboard credential,
+  // and never grant 'owner' / 'super_admin' role from shared API keys.
+  // Dedicated server-to-server keys (ANNOUNCEMENT_API_KEY / ADMIN_SECRET) are strictly scoped
+  // to 'admin' for automated announcement management and cannot access staff/owner controls.
   const botAvatar = HIKARU_BOT_AVATAR || undefined
   const isValidAnnouncementKey = (k: string | null | undefined) =>
     !!k && (
@@ -1116,15 +1131,6 @@ async function verifyAdmin(
       avatarUrl: botAvatar
     }
   }
-  if (serviceRoleKey && announcementKeyHeader && constantTimeEqual(announcementKeyHeader, serviceRoleKey)) {
-    return {
-      valid: true,
-      userId: 'admin',
-      role: 'owner',
-      username: 'Administrator',
-      avatarUrl: botAvatar
-    }
-  }
 
   const body = await req.clone().json().catch(() => ({}))
   const { client_type, access_token, admin_key, announcement_key, session_token } = body
@@ -1135,15 +1141,6 @@ async function verifyAdmin(
       userId: HIKARU_BOT_ID,
       role: 'admin',
       username: HIKARU_BOT_NAME,
-      avatarUrl: botAvatar
-    }
-  }
-  if (serviceRoleKey && incomingKey && constantTimeEqual(incomingKey, serviceRoleKey)) {
-    return {
-      valid: true,
-      userId: 'admin',
-      role: 'owner',
-      username: 'Administrator',
       avatarUrl: botAvatar
     }
   }
@@ -1559,7 +1556,10 @@ async function handleCreateAnnouncement(
     return jsonResponse({ error: adminCheck.error }, 401)
   }
 
-  const body = await req.json()
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body !== 'object') {
+    return jsonResponse({ error: 'Invalid JSON request body' }, 400)
+  }
   const {
     app_id,
     title,
@@ -1669,7 +1669,10 @@ async function handleUpdateAnnouncement(
     return jsonResponse({ error: 'Announcement not found' }, 404)
   }
 
-  const body = await req.json()
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body !== 'object') {
+    return jsonResponse({ error: 'Invalid JSON request body' }, 400)
+  }
   const updateFields = [
     'title', 'short_description', 'full_content', 'category',
     'priority', 'pinned', 'featured', 'target_roles', 'target_platforms', 'expires_at'
