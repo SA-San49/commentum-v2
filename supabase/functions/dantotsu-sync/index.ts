@@ -1,5 +1,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
+import { isAuthorizedSecretRequest } from '../shared/auth.ts'
+import { HIKARU_USER_AGENT } from '../shared/hikaruConfig.ts'
 
 const ANILIST_GRAPHQL = 'https://graphql.anilist.co'
 
@@ -21,7 +23,7 @@ async function fetchAniListBatch(ids: number[]): Promise<Map<number, any>> {
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
-        'User-Agent': 'AnymeX-Commentum/2.0',
+        'User-Agent': HIKARU_USER_AGENT,
       },
       body: JSON.stringify({
         query: 'query($ids:[Int],$perPage:Int){Page(page:1,perPage:$perPage){media(id_in:$ids){id type title{english romaji userPreferred}coverImage{medium}startDate{year}}}}',
@@ -89,7 +91,7 @@ async function resolveMedia(db: any) {
 
   if (findErr) {
     console.error('[media] error querying comments:', findErr)
-    return { success: false, error: findErr.message }
+    return { success: false, error: 'Failed to query unresolved comments' }
   }
 
   if (!unknownRows || unknownRows.length === 0) {
@@ -102,7 +104,7 @@ async function resolveMedia(db: any) {
   }
 
   // Extract distinct numeric media IDs
-  const rawIds = [...new Set(unknownRows.map((r: any) => parseInt(r.media_id, 10)).filter((id: number) => !isNaN(id) && id > 0))]
+  const rawIds: number[] = [...new Set<number>(unknownRows.map((r: any) => parseInt(r.media_id, 10)).filter((id: number) => !isNaN(id) && id > 0))]
 
   // 4. Check which of these are already in dantotsu_media_cache with valid titles
   const { data: cachedRows } = await db
@@ -212,7 +214,7 @@ async function resolveMedia(db: any) {
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
-  const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
+  const db: any = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
   const action = new URL(req.url).searchParams.get('action') || 'status'
 
   try {
@@ -223,6 +225,17 @@ serve(async (req) => {
         return new Response(JSON.stringify({ synced_comments: cm || 0, cached_media: md || 0 }, null, 2), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
       }
       case 'resolve-media': {
+        const authorized = isAuthorizedSecretRequest(
+          req,
+          [Deno.env.get('DANTOTSU_SYNC_SECRET'), Deno.env.get('ADMIN_SECRET'), Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')],
+          ['x-sync-secret', 'x-admin-key']
+        )
+        if (!authorized) {
+          return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+            status: 401,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          })
+        }
         console.log('=== RESOLVE MEDIA ===')
         const r = await resolveMedia(db)
         return new Response(JSON.stringify(r, null, 2), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
@@ -232,6 +245,6 @@ serve(async (req) => {
     }
   } catch (e) {
     console.error('err:', e)
-    return new Response(JSON.stringify({ success: false, error: e instanceof Error ? e.message : String(e) }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+    return new Response(JSON.stringify({ success: false, error: 'Internal server error' }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
   }
 })

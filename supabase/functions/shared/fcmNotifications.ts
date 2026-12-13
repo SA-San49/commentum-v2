@@ -1,3 +1,4 @@
+import { HIKARU_DEEP_LINK_SCHEME } from './hikaruConfig.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
 import { getPlainTextPreview } from './mentionUtils.ts'
 
@@ -74,6 +75,14 @@ export interface FcmNotificationPayload {
   moderator?: {
     id?: string
     username?: string
+    avatar?: string
+  }
+
+  // Target user info (optional context passed by moderation handlers)
+  user?: {
+    id?: string
+    username?: string
+    notes?: string
   }
   // Extra context
   reason?: string
@@ -440,7 +449,7 @@ async function sendFcmNotification(payload: FcmNotificationPayload): Promise<voi
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-    const supabase = createClient(supabaseUrl, supabaseServiceKey)
+    const supabase: any = createClient(supabaseUrl, supabaseServiceKey)
 
     // 1. Check if FCM notifications are globally enabled
     const { data: fcmEnabled } = await supabase
@@ -717,11 +726,10 @@ function buildClickAction(payload: FcmNotificationPayload): string {
   const mediaId = payload.comment?.media_id || payload.media?.id || ''
 
   if (mediaId) {
-    // Deep link: anymex://{clientType}/{mediaType}/{mediaId}#comment-{commentId}
     const commentSuffix = payload.comment?.id ? `#comment-${payload.comment.id}` : ''
-    return `anymex://${clientType}/${mediaType}/${mediaId}${commentSuffix}`
+    return `${HIKARU_DEEP_LINK_SCHEME}://${clientType}/${mediaType}/${mediaId}${commentSuffix}`
   }
-  return 'anymex://notifications'
+  return `${HIKARU_DEEP_LINK_SCHEME}://notifications`
 }
 
 // Android notification channel ID based on type
@@ -829,7 +837,7 @@ export async function broadcastAnnouncementFcm(
   const announcementId = String(announcement.id)
   const result = { users: 0, sent: 0, failed: 0 }
 
-  const supabase = createClient(
+  const supabase: any = createClient(
     Deno.env.get('SUPABASE_URL')!,
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
   )
@@ -843,7 +851,7 @@ export async function broadcastAnnouncementFcm(
     announcementId,
   }
   const { title, body } = getNotificationContent(payload)
-  const clickAction = 'anymex://notifications'
+  const clickAction = `${HIKARU_DEEP_LINK_SCHEME}://notifications`
 
   const baseRow = (userId: string, fcmSent: boolean, fcmDelivered: boolean, fcmError: string | null, isRead = false) => ({
     client_type: announcement.app_id,

@@ -22,7 +22,7 @@ serve(async (req) => {
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!
     const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-    const supabase = createClient(supabaseUrl, supabaseKey)
+    const supabase: any = createClient(supabaseUrl, supabaseKey)
 
     const url = new URL(req.url)
     const typeParam = url.searchParams.get('type') // 'decoration', 'banner', 'nameplate', 'effect', 'frame'
@@ -46,7 +46,10 @@ serve(async (req) => {
     }
 
     if (searchParam) {
-      query = query.or(`title.ilike.%${searchParam}%,description.ilike.%${searchParam}%`)
+      const safeSearch = searchParam.replace(/[(),.%*\\]/g, '').trim()
+      if (safeSearch) {
+        query = query.or(`title.ilike.%${safeSearch}%,description.ilike.%${safeSearch}%`)
+      }
     }
 
     if (limitParam) {
@@ -59,14 +62,14 @@ serve(async (req) => {
 
     if (error) {
       console.error('Database query error:', error)
-      return new Response(JSON.stringify({ error: error.message }), {
+      return new Response(JSON.stringify({ error: 'Failed to load customizations' }), {
         status: 500,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
     }
 
     // Format response cleanly
-    const items = (data || []).map((row) => {
+    const items = (data || []).map((row: any) => {
       const meta = row.metadata || {}
       return {
         id: row.id,
@@ -120,7 +123,7 @@ serve(async (req) => {
     })
   } catch (err: any) {
     console.error('Customizations function error:', err)
-    return new Response(JSON.stringify({ error: err.message || 'Internal server error' }), {
+    return new Response(JSON.stringify({ error: 'Internal server error' }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     })

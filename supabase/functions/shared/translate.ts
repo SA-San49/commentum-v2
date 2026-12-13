@@ -242,7 +242,7 @@ function extractMarkdownV2(text: string): { text: string; tokens: Map<number, Md
   }
 
   // Helper: replace verbatim token (URL, @mention) with single placeholder
-  function replaceVerbatim(regex: RegExp, marker: string, toOriginal?: (match: string) => string): void {
+  function replaceVerbatim(regex: RegExp, marker: string, toOriginal?: (match: string, ...args: any[]) => string): void {
     result = result.replace(regex, (match: string, ...args: any[]) => {
       const tokenId = id++
       const original = toOriginal ? toOriginal(match, ...args) : match

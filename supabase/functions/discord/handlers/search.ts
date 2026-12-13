@@ -5,9 +5,12 @@ import {
   createErrorResponse
 } from '../utils.ts'
 
-// Helper to escape PostgreSQL LIKE special characters (% and _)
+// Helper to escape PostgreSQL LIKE special characters and strip PostgREST .or() filter metacharacters
 function escapeLike(str: string): string {
-  return str.replace(/[%_\\]/g, '\\$&')
+  return str
+    .replace(/[,()"'\r\n]/g, '')
+    .replace(/[%_\\]/g, '\\$&')
+    .trim()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -126,7 +129,7 @@ export async function handleAutocomplete(supabase: any, interaction: any): Promi
     }
 
     return createAutocompleteResponse([])
-  } catch (error) {
+  } catch (error: any) {
     console.error('Autocomplete error:', error)
     return createAutocompleteResponse([])
   }

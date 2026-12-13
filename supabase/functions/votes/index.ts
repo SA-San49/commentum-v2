@@ -5,6 +5,9 @@ import { queueFcmNotification } from '../shared/fcmNotifications.ts'
 import { getConfigs } from '../shared/configCache.ts'
 import { checkRateLimits, rateLimitedResponse } from '../shared/rateLimit.ts'
 import { getActiveRestriction, restrictionResponse } from '../shared/restrictions.ts'
+import { verifyClientToken } from '../shared/clientAuth.ts'
+import { extractAuthToken, formatProviderIdentity, isSameProviderIdentity } from '../shared/auth.ts'
+import { applyProviderVote } from './voteLogic.ts'
 import {
   danAuthenticate,
   getDanModAuth,
@@ -13,7 +16,7 @@ import {
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
 serve(async (req) => {
@@ -22,53 +25,30 @@ serve(async (req) => {
   }
 
   try {
-    const supabase = createClient(
+    const supabase: any = createClient(
       Deno.env.get('SUPABASE_URL')!,
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     )
 
-    const { comment_id, user_info, vote_type, token, anilist_token } = await req.json()
-
-    // Validate required fields
-    if (!comment_id || !user_info || !vote_type) {
+    const reqBody = await req.json()
+    const { comment_id, user_info, vote_type, client_type, token, access_token, anilist_token } = reqBody
+    if (!comment_id || !vote_type) {
       return new Response(
-        JSON.stringify({ error: 'comment_id, user_info, and vote_type are required' }),
+        JSON.stringify({ error: 'comment_id and vote_type are required' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
-
-    // Extract user_id from user_info
-    const user_id = user_info?.user_id
-    if (!user_id) {
-      return new Response(
-        JSON.stringify({ error: 'user_info.user_id is required' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      )
-    }
-
-    // Banned / shadow banned / muted users cannot vote
-    {
-      const restriction = await getActiveRestriction(supabase, user_id, user_info?.client_type)
-      if (restriction) return restrictionResponse(restriction, corsHeaders)
-    }
-
-    // Rate limit votes per user (per minute + per hour)
-    {
-      const cfg = await getConfigs(supabase, ['rate_limit_votes_per_minute', 'rate_limit_votes_per_hour'])
-      const rl = await checkRateLimits(supabase, [
-        { key: `vote:min:${user_id}`, limit: Number(cfg.rate_limit_votes_per_minute ?? 20), windowSec: 60 },
-        { key: `vote:hr:${user_id}`, limit: Number(cfg.rate_limit_votes_per_hour ?? 100), windowSec: 3600 },
-      ])
-      if (!rl.allowed) {
-        return rateLimitedResponse(`Too many votes. Try again in ${rl.retryAfter}s.`, rl.retryAfter, corsHeaders)
-      }
-    }
-
-    // Validate comment_id (must be integer)
     if (!Number.isInteger(comment_id) || comment_id <= 0) {
       return new Response(
         JSON.stringify({ error: 'comment_id must be a positive integer' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    const authToken = extractAuthToken(req, reqBody)
+    if (!authToken) {
+      return new Response(
+        JSON.stringify({ error: 'Authentication required: provide access_token (or Authorization Bearer token)' }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
 
@@ -79,33 +59,68 @@ serve(async (req) => {
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
-
     // Check if voting is enabled
     const { data: votingConfig } = await supabase
       .from('config')
       .select('value')
       .eq('key', 'voting_enabled')
       .single()
-
     if (votingConfig && JSON.parse(votingConfig.value) === false) {
       return new Response(
         JSON.stringify({ error: 'Voting system is disabled' }),
         { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
-
-    // Get comment
+    // Get comment first so client_type can fall back to comment.client_type
     const { data: comment, error: commentError } = await supabase
       .from('comments')
       .select('*')
       .eq('id', comment_id)
       .single()
-
     if (commentError || !comment) {
       return new Response(
         JSON.stringify({ error: 'Comment not found' }),
         { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
+    }
+    const resolvedClientType = client_type || user_info?.client_type || comment.client_type
+    const verifiedUser = await verifyClientToken(resolvedClientType, authToken)
+    if (!verifiedUser) {
+      return new Response(
+        JSON.stringify({ error: 'Invalid or expired access token' }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    if (user_info?.user_id && String(user_info.user_id) !== verifiedUser.provider_user_id) {
+      return new Response(
+        JSON.stringify({ error: 'user_info.user_id does not match authenticated OAuth user' }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    const user_id = verifiedUser.provider_user_id
+    const qualifiedVoterKey = formatProviderIdentity(verifiedUser.provider, user_id)
+    if (!qualifiedVoterKey) {
+      return new Response(
+        JSON.stringify({ error: 'Invalid authenticated provider identity' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    // Rate limit votes per provider-qualified user identity (per minute + per hour)
+    {
+      const cfg = await getConfigs(supabase, ['rate_limit_votes_per_minute', 'rate_limit_votes_per_hour'])
+      const rl = await checkRateLimits(supabase, [
+        { key: `vote:min:${qualifiedVoterKey}`, limit: Number(cfg.rate_limit_votes_per_minute ?? 20), windowSec: 60 },
+        { key: `vote:hr:${qualifiedVoterKey}`, limit: Number(cfg.rate_limit_votes_per_hour ?? 100), windowSec: 3600 },
+      ])
+      if (!rl.allowed) {
+        return rateLimitedResponse(`Too many votes. Try again in ${rl.retryAfter}s.`, rl.retryAfter, corsHeaders)
+      }
+    }
+    // Banned / shadow banned / muted users cannot vote
+    {
+      const restriction = await getActiveRestriction(supabase, user_id, resolvedClientType)
+      if (restriction) return restrictionResponse(restriction, corsHeaders)
     }
 
     if (comment.deleted) {
@@ -116,55 +131,24 @@ serve(async (req) => {
     }
 
 
-    // Parse current votes
-    const userVotes = comment.user_votes ? JSON.parse(comment.user_votes) : {}
-    const currentVote = userVotes[user_id]
-
-    let newUpvotes = comment.upvotes
-    let newDownvotes = comment.downvotes
-
-    // Handle vote logic
-    if (vote_type === 'upvote') {
-      if (currentVote === 'upvote') {
-        // Remove upvote
-        delete userVotes[user_id]
-        newUpvotes--
-      } else if (currentVote === 'downvote') {
-        // Change from downvote to upvote
-        userVotes[user_id] = 'upvote'
-        newDownvotes--
-        newUpvotes++
-      } else {
-        // New upvote
-        userVotes[user_id] = 'upvote'
-        newUpvotes++
-      }
-    } else if (vote_type === 'downvote') {
-      if (currentVote === 'downvote') {
-        // Remove downvote
-        delete userVotes[user_id]
-        newDownvotes--
-      } else if (currentVote === 'upvote') {
-        // Change from upvote to downvote
-        userVotes[user_id] = 'downvote'
-        newUpvotes--
-        newDownvotes++
-      } else {
-        // New downvote
-        userVotes[user_id] = 'downvote'
-        newDownvotes++
-      }
-    } else if (vote_type === 'remove') {
-      // Remove vote
-      if (currentVote === 'upvote') {
-        newUpvotes--
-      } else if (currentVote === 'downvote') {
-        newDownvotes--
-      }
-      delete userVotes[user_id]
-    }
-
-    const newVoteScore = newUpvotes - newDownvotes
+    // Apply provider-qualified vote transition with safe same-provider legacy key migration
+    const voteResult = applyProviderVote({
+      rawUserVotes: comment.user_votes,
+      upvotes: comment.upvotes,
+      downvotes: comment.downvotes,
+      voterProvider: verifiedUser.provider,
+      voterUserId: user_id,
+      commentClientType: comment.client_type,
+      voteType: vote_type,
+    })
+    const {
+      userVotes,
+      currentVote,
+      nextVote,
+      upvotes: newUpvotes,
+      downvotes: newDownvotes,
+      voteScore: newVoteScore,
+    } = voteResult
 
     // Update comment
     const { data: updatedComment, error: updateError } = await supabase
@@ -206,8 +190,8 @@ serve(async (req) => {
     }
 
     // Determine vote action for notification
-    let voteAction = null
-    let voteTypeForNotification = null
+    let voteAction: 'vote_cast' | 'vote_removed' | null = null
+    let voteTypeForNotification: 'upvote' | 'downvote' | null = null
     
     if (vote_type === 'remove') {
       if (currentVote) {
@@ -220,10 +204,9 @@ serve(async (req) => {
     }
 
     // Send Discord notification if vote action occurred
-    if (voteAction && currentVote !== voteTypeForNotification) {
-      // Use user_info from request (same as comments)
-      const voterUsername = user_info?.username || user_id
-      const voterAvatar = user_info?.avatar || null
+    if (voteAction && voteTypeForNotification && currentVote !== voteTypeForNotification) {
+      const voterUsername = verifiedUser.username || user_id
+      const voterAvatar = verifiedUser.avatar_url || user_info?.avatar || null
 
       const notificationData = {
         type: voteAction,
@@ -252,7 +235,7 @@ serve(async (req) => {
 
       // Queue FCM Push Notification (non-blocking) - notify the comment author
       // Don't send if user is voting on their own comment
-      if (comment.user_id !== user_id) {
+      if (!isSameProviderIdentity(comment.client_type, comment.user_id, verifiedUser.provider, user_id)) {
         queueFcmNotification({
           type: voteAction === 'vote_removed' ? 'vote_removed' : 'vote_cast',
           targetUserId: comment.user_id,
@@ -318,7 +301,7 @@ serve(async (req) => {
       voteScore: newVoteScore,
       upvotes: newUpvotes,
       downvotes: newDownvotes,
-      userVote: userVotes[user_id] || null
+      userVote: nextVote
     }),
     { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
   )

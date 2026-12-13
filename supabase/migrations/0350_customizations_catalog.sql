@@ -35,11 +35,13 @@ ON public.customizations_catalog(points_required);
 -- 3. Row Level Security for catalog
 ALTER TABLE public.customizations_catalog ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Allow public read for active customizations" ON public.customizations_catalog;
 CREATE POLICY "Allow public read for active customizations"
 ON public.customizations_catalog
 FOR SELECT
 USING (is_active = true);
 
+DROP POLICY IF EXISTS "Allow service_role full management on customizations" ON public.customizations_catalog;
 CREATE POLICY "Allow service_role full management on customizations"
 ON public.customizations_catalog
 FOR ALL

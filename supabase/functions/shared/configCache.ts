@@ -146,35 +146,69 @@ export async function forceRefreshCache(supabase: any): Promise<void> {
   await refreshCacheSync(supabase)
 }
 
-// Check if user is in a role list
-export async function isUserInRole(supabase: any, userId: string, roleKey: string): Promise<boolean> {
-  const roleList = await getConfig(supabase, roleKey)
-  if (!Array.isArray(roleList)) return false
-  return roleList.includes(userId) || roleList.includes(parseInt(userId))
+function normalizeConfigProvider(provider: string | null | undefined): string {
+  const raw = String(provider ?? '').toLowerCase().trim()
+  if (raw === 'anilist') return 'anilist'
+  if (raw === 'mal' || raw === 'myanimelist') return 'mal'
+  if (raw === 'simkl') return 'simkl'
+  return ''
 }
 
-// Get user's highest role
-export async function getUserRoleFromConfig(supabase: any, userId: string): Promise<string> {
+function listContainsProviderIdentity(roleList: unknown, normProvider: string, userIdStr: string): boolean {
+  if (!Array.isArray(roleList) || !normProvider || !userIdStr) return false
+  const expected = `${normProvider}:${userIdStr}`
+  return roleList.some((entry) => {
+    if (typeof entry !== 'string') return false
+    const trimmed = entry.trim()
+    const idx = trimmed.indexOf(':')
+    if (idx <= 0 || idx === trimmed.length - 1) return false
+    const entryProvider = normalizeConfigProvider(trimmed.slice(0, idx))
+    const entryUserId = trimmed.slice(idx + 1).trim()
+    return entryProvider !== '' && `${entryProvider}:${entryUserId}` === expected
+  })
+}
+
+// Check if (provider, userId) is in a provider-qualified role list
+export async function isUserInRole(
+  supabase: any,
+  provider: string,
+  userId: string,
+  roleKey: string
+): Promise<boolean> {
+  const normProvider = normalizeConfigProvider(provider)
+  const userIdStr = String(userId ?? '').trim()
+  if (!normProvider || !userIdStr) return false
+  const roleList = await getConfig(supabase, roleKey)
+  return listContainsProviderIdentity(roleList, normProvider, userIdStr)
+}
+
+// Get user's highest provider-scoped role from config
+export async function getUserRoleFromConfig(
+  supabase: any,
+  provider: string,
+  userId: string
+): Promise<string> {
+  const normProvider = normalizeConfigProvider(provider)
+  const userIdStr = String(userId ?? '').trim()
+  if (!normProvider || !userIdStr) return 'user'
+
   const roles = await getConfigs(supabase, ['owner_users', 'app_owner_users', 'super_admin_users', 'admin_users', 'moderator_users'])
-  
-  const userIdStr = String(userId)
-  const userIdNum = parseInt(userId)
-  
-  if (roles.owner_users?.includes(userIdStr) || roles.owner_users?.includes(userIdNum)) {
+
+  if (listContainsProviderIdentity(roles.owner_users, normProvider, userIdStr)) {
     return 'owner'
   }
-  if (roles.app_owner_users?.includes(userIdStr) || roles.app_owner_users?.includes(userIdNum)) {
+  if (listContainsProviderIdentity(roles.app_owner_users, normProvider, userIdStr)) {
     return 'app_owner'
   }
-  if (roles.super_admin_users?.includes(userIdStr) || roles.super_admin_users?.includes(userIdNum)) {
+  if (listContainsProviderIdentity(roles.super_admin_users, normProvider, userIdStr)) {
     return 'super_admin'
   }
-  if (roles.admin_users?.includes(userIdStr) || roles.admin_users?.includes(userIdNum)) {
+  if (listContainsProviderIdentity(roles.admin_users, normProvider, userIdStr)) {
     return 'admin'
   }
-  if (roles.moderator_users?.includes(userIdStr) || roles.moderator_users?.includes(userIdNum)) {
+  if (listContainsProviderIdentity(roles.moderator_users, normProvider, userIdStr)) {
     return 'moderator'
   }
-  
+
   return 'user'
 }

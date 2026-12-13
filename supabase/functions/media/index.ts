@@ -9,7 +9,7 @@ import { resolveMediaById, isUnknownMediaTitle } from '../shared/mediaResolver.t
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
 // Media this isolate has already served once (later loads never wait on Dantotsu)
@@ -22,7 +22,7 @@ serve(async (req) => {
   }
 
   try {
-    const supabase = createClient(
+    const supabase: any = createClient(
       Deno.env.get('SUPABASE_URL')!,
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     )
@@ -64,6 +64,7 @@ serve(async (req) => {
           .catch((err) => console.error('[media] background Dantotsu sync failed:', err))
       : Promise.resolve()
 
+    // @ts-ignore EdgeRuntime is provided by the Supabase edge runtime
     if (typeof EdgeRuntime !== 'undefined' && EdgeRuntime.waitUntil) {
       // @ts-ignore EdgeRuntime is provided by the Supabase edge runtime
       EdgeRuntime.waitUntil(syncPromise)
@@ -125,7 +126,7 @@ serve(async (req) => {
         : q.eq('media_id', media_id).eq('client_type', client_type)
 
     // Build order by
-    let orderBy = { created_at: 'desc' }
+    let orderBy: Record<string, string> = { created_at: 'desc' }
     switch (sort) {
       case 'oldest':
         orderBy = { created_at: 'asc' }
@@ -233,7 +234,19 @@ serve(async (req) => {
       }))
     }
 
-    const FIELDS_TO_STRIP = ['ip_address', 'user_agent']
+    const FIELDS_TO_STRIP = [
+      'ip_address',
+      'user_agent',
+      'reports',
+      'report_status',
+      'reported',
+      'report_count',
+      'moderated_by',
+      'moderation_reason',
+      'moderation_action',
+      'moderated_at',
+      'deleted_by',
+    ]
 
     // Global decorations kill-switch (Discord /config decorations_enabled).
     // When off, no avatar_decoration leaves this endpoint for anyone.
@@ -251,8 +264,10 @@ serve(async (req) => {
       if (comment.deleted) {
         stripped.content = '[deleted]'
         stripped.username = '[deleted]'
+        stripped.user_id = null
         stripped.user_avatar = null
         stripped.user_role = null
+        stripped.edit_history = null
         stripped.translated_content = null
         stripped.original_language = null
         stripped.translated_at = null
@@ -381,9 +396,9 @@ function buildNestedStructure(comments: any[]) {
     commentMap[comment.id] = { 
       ...comment, 
       replies: [],
-      // Parse JSON fields
+      // Parse JSON fields (never expose private report payloads on public media threads)
       user_votes: comment.user_votes ? JSON.parse(comment.user_votes) : {},
-      reports: comment.reports ? JSON.parse(comment.reports) : [],
+      reports: [],
       tags: comment.tags ? JSON.parse(comment.tags) : []
     }
   })

@@ -8,13 +8,33 @@ export interface VerifiedUser {
   provider: string;
 }
 
+function getEnvVar(key: string): string | undefined {
+  try {
+    // @ts-ignore: Deno global in Edge Functions
+    if (typeof Deno !== 'undefined' && Deno?.env?.get) {
+      // @ts-ignore
+      return Deno.env.get(key)
+    }
+  } catch (_) {}
+  try {
+    return (globalThis as any)?.process?.env?.[key]
+  } catch (_) {}
+  return undefined
+}
+
+export function normalizeClientType(clientType: string): string {
+  const normalized = String(clientType || '').toLowerCase().trim();
+  if (normalized === 'myanimelist') return 'mal';
+  return normalized;
+}
+
 /**
  * Verify MyAnimeList access token
  */
 async function verifyMalToken(accessToken: string): Promise<VerifiedUser | null> {
   try {
     const res = await fetch("https://api.myanimelist.net/v2/users/@me?fields=picture", {
-      headers: { 
+      headers: {
         Authorization: `Bearer ${accessToken}`,
       },
     });
@@ -26,9 +46,10 @@ async function verifyMalToken(accessToken: string): Promise<VerifiedUser | null>
     }
     
     const data = await res.json();
+    if (!data?.id) return null;
     return { 
-      provider_user_id: String(data.id), 
-      username: data.name, 
+      provider_user_id: String(data.id),
+      username: data.name,
       avatar_url: data.picture || undefined,
       provider: 'mal'
     };
@@ -63,14 +84,14 @@ async function verifyAnilistToken(accessToken: string): Promise<VerifiedUser | n
     const data = await res.json();
     const viewer = data?.data?.Viewer;
     
-    if (!viewer) {
+    if (!viewer || !viewer.id) {
       console.error('AniList: No viewer data in response');
       return null;
     }
     
     return { 
-      provider_user_id: String(viewer.id), 
-      username: viewer.name, 
+      provider_user_id: String(viewer.id),
+      username: viewer.name,
       avatar_url: viewer.avatar?.large || undefined,
       provider: 'anilist'
     };
@@ -85,10 +106,16 @@ async function verifyAnilistToken(accessToken: string): Promise<VerifiedUser | n
  */
 async function verifySimklToken(accessToken: string): Promise<VerifiedUser | null> {
   try {
+    const simklClientId = getEnvVar('SIMKL_CLIENT_ID');
+    if (!simklClientId) {
+      console.error('Simkl verification failed: SIMKL_CLIENT_ID is not configured');
+      return null;
+    }
+
     const res = await fetch("https://api.simkl.com/users/settings", {
       headers: {
         Authorization: `Bearer ${accessToken}`,
-        "simkl-api-key": Deno.env.get('SIMKL_CLIENT_ID')!,
+        "simkl-api-key": simklClientId,
       },
     });
     
@@ -101,14 +128,14 @@ async function verifySimklToken(accessToken: string): Promise<VerifiedUser | nul
     const data = await res.json();
     const account = data?.account;
     
-    if (!account) {
+    if (!account || !account.id) {
       console.error('Simkl: No account data in response');
       return null;
     }
     
     return { 
-      provider_user_id: String(account.id), 
-      username: data.user?.name || `simkl_${account.id}`, 
+      provider_user_id: String(account.id),
+      username: data.user?.name || `simkl_${account.id}`,
       avatar_url: account.avatar || undefined,
       provider: 'simkl'
     };
@@ -127,16 +154,18 @@ const providerVerifiers: Record<string, (token: string) => Promise<VerifiedUser 
 
 /**
  * Verify client access token with the appropriate provider
- * @param clientType - The client type: 'mal', 'anilist', or 'simkl'
+ * @param clientType - The client type: 'mal' (or 'myanimelist'), 'anilist', or 'simkl'
  * @param accessToken - The OAuth access token from the client
  * @returns VerifiedUser object with provider_user_id, username, avatar_url, provider
  */
 export async function verifyClientToken(
-  clientType: string, 
+  clientType: string,
   accessToken: string
 ): Promise<VerifiedUser | null> {
-  // Normalize client type
-  const normalizedType = clientType.toLowerCase();
+  if (!clientType || !accessToken || !String(accessToken).trim()) {
+    return null;
+  }
+  const normalizedType = normalizeClientType(clientType);
   
   const verifier = providerVerifiers[normalizedType];
   if (!verifier) {
@@ -144,7 +173,7 @@ export async function verifyClientToken(
     return null;
   }
   
-  return await verifier(accessToken);
+  return await verifier(String(accessToken).trim());
 }
 
 /**
@@ -158,5 +187,5 @@ export function getSupportedClientTypes(): string[] {
  * Check if a client type is supported
  */
 export function isClientTypeSupported(clientType: string): boolean {
-  return clientType.toLowerCase() in providerVerifiers;
+  return normalizeClientType(clientType) in providerVerifiers;
 }

@@ -1,55 +1,20 @@
-name: Deploy Supabase Backend old
+name: Deploy Supabase Backend old (Disabled for Hikaru)
+
+# Upstream Deployv2.yml auto-deployed Edge Functions on every push to main without project-ref confirmation. Disabled in Hikaru fork; use .github/workflows/hikaru-deploy.yml instead.
+# Protected by .gitattributes (merge=ours) so upstream sync cannot re-enable auto-deploy.
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "supabase/functions/**"
-      - "supabase/migrations/**"
-
   workflow_dispatch:
-    inputs:
-      deploy_functions:
-        description: "Deploy Edge Functions"
-        required: true
-        default: "true"
-      run_migrations:
-        description: "Run database migrations"
-        required: true
-        default: "false"
+
+permissions:
+  contents: read
 
 jobs:
-  deploy:
+  disabled:
+    if: false
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Supabase CLI
-        uses: supabase/setup-cli@v1
-        with:
-          version: latest
-
-      # Deploy Edge Functions
-      - name: Deploy Edge Functions
-        if: ${{ github.event_name == 'push' || inputs.deploy_functions == 'true' }}
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REFV2 }}
+      - name: Disabled upstream workflow
         run: |
-          supabase functions deploy \
-            --project-ref "$SUPABASE_PROJECT_REF" \
-            --no-verify-jwt
-
-      # Run DB migrations
-      - name: Apply Database Migrations
-        if: ${{ inputs.run_migrations == 'true' }}
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REFV2 }}
-          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
-        run: |
-          supabase db push \
-            --project-ref "$SUPABASE_PROJECT_REF" \
-            --password "$SUPABASE_DB_PASSWORD"
+          echo "Upstream Deployv2.yml auto-deployed Edge Functions on every push to main without project-ref confirmation. Disabled in Hikaru fork; use .github/workflows/hikaru-deploy.yml instead."
+          exit 1
