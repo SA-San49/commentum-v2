@@ -101,16 +101,8 @@ ON CONFLICT (key) DO NOTHING;
 
 -- Add 'announcement_published' to discord_notification_types if not already present
 -- This ensures Discord notifications are sent when announcements are published
-UPDATE config 
-SET value = (
-  SELECT jsonb_set(
-    value::jsonb,
-    '$',
-    (value::jsonb || '["announcement_published"]')
-  )::text
-  FROM config 
-  WHERE key = 'discord_notification_types'
-)
+UPDATE config
+SET value = (value::jsonb || '["announcement_published"]'::jsonb)::text
 WHERE key = 'discord_notification_types'
 AND NOT (value::jsonb ? 'announcement_published');
 
