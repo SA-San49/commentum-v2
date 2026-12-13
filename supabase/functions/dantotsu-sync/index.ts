@@ -104,7 +104,7 @@ async function resolveMedia(db: any) {
   }
 
   // Extract distinct numeric media IDs
-  const rawIds = [...new Set(unknownRows.map((r: any) => parseInt(r.media_id, 10)).filter((id: number) => !isNaN(id) && id > 0))]
+  const rawIds: number[] = [...new Set<number>(unknownRows.map((r: any) => parseInt(r.media_id, 10)).filter((id: number) => !isNaN(id) && id > 0))]
 
   // 4. Check which of these are already in dantotsu_media_cache with valid titles
   const { data: cachedRows } = await db

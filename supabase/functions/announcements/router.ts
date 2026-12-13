@@ -45,7 +45,7 @@ export interface AnnouncementsDeps {
   supabase: any
   verifyClientToken?: (clientType: string, accessToken: string) => Promise<VerifiedUser | null>
   getEnv?: (key: string) => string | undefined
-  sendDiscord?: (supabase: any, payload: any) => Promise<void>
+  sendDiscord?: (supabase: any, payload: any) => Promise<any>
   broadcastFcm?: (payload: any) => Promise<any>
 }
 

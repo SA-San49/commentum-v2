@@ -33,6 +33,7 @@ export interface DiscordNotificationData {
     notes?: string;
     translated_content?: string;
     original_language?: string;
+    parent_id?: number | string | null;
   };
   user?: {
     id: string;

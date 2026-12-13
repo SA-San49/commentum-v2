@@ -69,7 +69,7 @@ serve(async (req) => {
     }
 
     // Format response cleanly
-    const items = (data || []).map((row) => {
+    const items = (data || []).map((row: any) => {
       const meta = row.metadata || {}
       return {
         id: row.id,

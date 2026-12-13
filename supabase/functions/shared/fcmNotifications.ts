@@ -75,6 +75,7 @@ export interface FcmNotificationPayload {
   moderator?: {
     id?: string
     username?: string
+    avatar?: string
   }
   // Extra context
   reason?: string

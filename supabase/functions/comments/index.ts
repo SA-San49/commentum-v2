@@ -289,7 +289,7 @@ serve(async (req) => {
           { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
-      userRole = adminVerification.role
+      userRole = adminVerification.role || 'user'
     } else if (action !== 'translate') {
       userRole = await getUserRole(supabase, effectiveClientType, user_id)
     }
