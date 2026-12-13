@@ -10,7 +10,7 @@ export async function verifySignature(body: string, signature: string, timestamp
 
     const key = await crypto.subtle.importKey(
       'raw',
-      hexToBytes(DISCORD_PUBLIC_KEY),
+      hexToBytes(DISCORD_PUBLIC_KEY) as BufferSource,
       { name: 'ed25519', namedCurve: 'ed25519' },
       false,
       ['verify']
@@ -23,8 +23,8 @@ export async function verifySignature(body: string, signature: string, timestamp
     const isValid = await crypto.subtle.verify(
       'ed25519',
       key,
-      sig,
-      data
+      sig as BufferSource,
+      data as BufferSource
     )
 
     return isValid
@@ -470,4 +470,4 @@ export function createUpdateEmbedWithComponentsResponse(
     { status: 200, headers: { 'Content-Type': 'application/json' } }
   )
 }
-
+
