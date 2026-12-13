@@ -93,8 +93,10 @@ jobs:
       - name: Setup Supabase CLI
         if: inputs.deploy_functions == true || inputs.dry_run_migrations == true || inputs.run_migrations == true
         uses: supabase/setup-cli@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          version: latest
+          version: 3.6.0
 
       - name: Verify migration sequence uniqueness
         if: inputs.dry_run_migrations == true || inputs.run_migrations == true
