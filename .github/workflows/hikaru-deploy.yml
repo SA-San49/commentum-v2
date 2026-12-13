@@ -120,8 +120,9 @@ jobs:
             echo "Aborting: run_migrations cannot be combined with dry_run_migrations."
             exit 1
           fi
-          supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
-          supabase db push --dry-run
+          supabase link --project-ref "$SUPABASE_PROJECT_REF"
+          supabase migration list --linked || supabase migration list --remote || true
+          supabase db push --remote --dry-run
 
       - name: Apply Database Migrations
         if: inputs.run_migrations == true && inputs.dry_run_migrations != true
@@ -136,8 +137,8 @@ jobs:
             echo "Aborting: refusing to apply migrations when dry_run_migrations is enabled or run_migrations is not true."
             exit 1
           fi
-          supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
-          supabase db push
+          supabase link --project-ref "$SUPABASE_PROJECT_REF"
+          supabase db push --remote
 
       - name: Deploy Edge Functions
         if: inputs.deploy_functions == true
