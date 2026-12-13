@@ -149,4 +149,6 @@ jobs:
         run: |
           supabase functions deploy \
             --project-ref "$SUPABASE_PROJECT_REF" \
-            --no-verify-jwt
+            --no-verify-jwt \
+            --yes
+          supabase functions list --project-ref "$SUPABASE_PROJECT_REF"
