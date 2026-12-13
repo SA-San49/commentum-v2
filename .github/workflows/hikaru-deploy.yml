@@ -121,7 +121,7 @@ jobs:
             exit 1
           fi
           supabase link --project-ref "$SUPABASE_PROJECT_REF"
-          supabase migration list --linked || supabase migration list --remote || true
+          supabase migration list --remote
           supabase db push --remote --dry-run
 
       - name: Apply Database Migrations
@@ -138,7 +138,8 @@ jobs:
             exit 1
           fi
           supabase link --project-ref "$SUPABASE_PROJECT_REF"
-          supabase db push --remote
+          supabase db push --remote --yes
+          supabase migration list --remote
 
       - name: Deploy Edge Functions
         if: inputs.deploy_functions == true
