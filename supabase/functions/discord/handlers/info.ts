@@ -19,7 +19,7 @@ async function assignDiscordRole(guildId: string, userId: string, roleId: string
     )
     
     return response.ok
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error assigning role:', error)
     return false
   }
@@ -42,7 +42,7 @@ async function getGuildInfo(guildId: string) {
       return await response.json()
     }
     return null
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error fetching guild info:', error)
     return null
   }
@@ -110,7 +110,7 @@ export async function handleAddCommand(supabase: any, moderatorId: string, moder
         0x00FF00
       )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Add command error:', error)
     return createErrorResponse(`Failed to configure server: ${error.message}`)
   }
@@ -186,7 +186,7 @@ export async function handleRegisterCommand(supabase: any, userId: string, usern
       } else if (moderatorList.includes(platformUserId)) {
         userRole = 'moderator'
       }
-    } catch (error) {
+    } catch (error: any) {
       console.log('Could not fetch user role, using default:', error.message)
     }
 
@@ -234,13 +234,30 @@ export async function handleRegisterCommand(supabase: any, userId: string, usern
         0x00FF00
       )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Register command error:', error)
     return createErrorResponse(`Failed to register: ${error.message}`)
   }
 }
 
 // Get available servers for registration
+
+function getRolePermissions(role: string): string {
+  switch ((role || '').toLowerCase()) {
+    case 'owner':
+      return '• Global owner administration, staff management, moderation, and configuration'
+    case 'super_admin':
+    case 'app_owner':
+      return '• Senior administration, moderation, and user management'
+    case 'admin':
+      return '• Comment moderation, bans, mutes, warnings, and reports'
+    case 'moderator':
+      return '• Comment moderation, warnings, mutes, and report review'
+    default:
+      return '• Standard community member access'
+  }
+}
+
 export async function getAvailableServers(supabase: any): Promise<string[]> {
   try {
     const { data: servers } = await supabase
@@ -249,8 +266,8 @@ export async function getAvailableServers(supabase: any): Promise<string[]> {
       .eq('is_active', true)
       .order('server_name')
 
-    return servers?.map(s => s.server_name) || []
-  } catch (error) {
+    return servers?.map((s: any) => s.server_name) || []
+  } catch (error: any) {
     console.error('Error fetching servers:', error)
     return []
   }
@@ -274,32 +291,32 @@ export async function handleStatsCommand(supabase: any, userRole: string) {
     const bannedUserIds = new Set((bannedUsers || []).map((u: any) => u.commentum_user_id))
 
     const totalComments = comments?.length || 0
-    const activeComments = comments?.filter(c => !c.deleted && !bannedUserIds.has(c.user_id)).length || 0
-    const totalUpvotes = comments?.reduce((sum, comment) => sum + comment.upvotes, 0) || 0
-    const totalDownvotes = comments?.reduce((sum, comment) => sum + comment.downvotes, 0) || 0
-    const totalReports = comments?.reduce((sum, comment) => sum + comment.report_count, 0) || 0
+    const activeComments = comments?.filter((c: any) => !c.deleted && !bannedUserIds.has(c.user_id)).length || 0
+    const totalUpvotes = comments?.reduce((sum: number, comment: any) => sum + comment.upvotes, 0) || 0
+    const totalDownvotes = comments?.reduce((sum: number, comment: any) => sum + comment.downvotes, 0) || 0
+    const totalReports = comments?.reduce((sum: number, comment: any) => sum + comment.report_count, 0) || 0
 
     // Get registered Discord users
     const { data: discordUsers } = await supabase
       .from('discord_users')
       .select('user_role, is_active, platform_type')
 
-    const activeUsers = discordUsers?.filter(user => user.is_active).length || 0
-    const mods = discordUsers?.filter(user => user.is_active && user.user_role === 'moderator').length || 0
-    const admins = discordUsers?.filter(user => user.is_active && user.user_role === 'admin').length || 0
-    const superAdmins = discordUsers?.filter(user => user.is_active && user.user_role === 'super_admin').length || 0
+    const activeUsers = discordUsers?.filter((user: any) => user.is_active).length || 0
+    const mods = discordUsers?.filter((user: any) => user.is_active && user.user_role === 'moderator').length || 0
+    const admins = discordUsers?.filter((user: any) => user.is_active && user.user_role === 'admin').length || 0
+    const superAdmins = discordUsers?.filter((user: any) => user.is_active && user.user_role === 'super_admin').length || 0
 
     // Platform breakdown
-    const anilistUsers = discordUsers?.filter(user => user.platform_type === 'anilist').length || 0
-    const malUsers = discordUsers?.filter(user => user.platform_type === 'myanimelist').length || 0
-    const simklUsers = discordUsers?.filter(user => user.platform_type === 'simkl').length || 0
+    const anilistUsers = discordUsers?.filter((user: any) => user.platform_type === 'anilist').length || 0
+    const malUsers = discordUsers?.filter((user: any) => user.platform_type === 'myanimelist').length || 0
+    const simklUsers = discordUsers?.filter((user: any) => user.platform_type === 'simkl').length || 0
 
     // Get configured servers
     const { data: servers } = await supabase
       .from('server_configs')
       .select('server_name, is_active')
 
-    const activeServers = servers?.filter(server => server.is_active).length || 0
+    const activeServers = servers?.filter((server: any) => server.is_active).length || 0
 
     // Get system configuration
     const { data: configs } = await supabase
@@ -307,10 +324,10 @@ export async function handleStatsCommand(supabase: any, userRole: string) {
       .select('key, value')
       .in('key', ['system_enabled', 'voting_enabled', 'reporting_enabled', 'discord_notifications_enabled'])
 
-    const systemEnabled = configs?.find(c => c.key === 'system_enabled')?.value === 'true'
-    const votingEnabled = configs?.find(c => c.key === 'voting_enabled')?.value === 'true'
-    const reportingEnabled = configs?.find(c => c.key === 'reporting_enabled')?.value === 'true'
-    const discordEnabled = configs?.find(c => c.key === 'discord_notifications_enabled')?.value === 'true'
+    const systemEnabled = configs?.find((c: any) => c.key === 'system_enabled')?.value === 'true'
+    const votingEnabled = configs?.find((c: any) => c.key === 'voting_enabled')?.value === 'true'
+    const reportingEnabled = configs?.find((c: any) => c.key === 'reporting_enabled')?.value === 'true'
+    const discordEnabled = configs?.find((c: any) => c.key === 'discord_notifications_enabled')?.value === 'true'
 
     const stats = {
       totalComments,
@@ -333,7 +350,7 @@ export async function handleStatsCommand(supabase: any, userRole: string) {
 
     return createStatsEmbed(stats)
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Stats command error:', error)
     return createErrorResponse(`Failed to fetch statistics: ${error.message}`)
   }

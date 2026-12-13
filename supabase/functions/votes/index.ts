@@ -190,8 +190,8 @@ serve(async (req) => {
     }
 
     // Determine vote action for notification
-    let voteAction = null
-    let voteTypeForNotification = null
+    let voteAction: 'vote_cast' | 'vote_removed' | null = null
+    let voteTypeForNotification: 'upvote' | 'downvote' | null = null
     
     if (vote_type === 'remove') {
       if (currentVote) {
@@ -204,7 +204,7 @@ serve(async (req) => {
     }
 
     // Send Discord notification if vote action occurred
-    if (voteAction && currentVote !== voteTypeForNotification) {
+    if (voteAction && voteTypeForNotification && currentVote !== voteTypeForNotification) {
       const voterUsername = verifiedUser.username || user_id
       const voterAvatar = verifiedUser.avatar_url || user_info?.avatar || null
 

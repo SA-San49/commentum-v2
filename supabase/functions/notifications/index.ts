@@ -344,7 +344,7 @@ async function handleGetHistory(supabase: any, body: any) {
   )
 
   if (announcementNotifs.length > 0) {
-    const annIds = [...new Set(announcementNotifs.map((n: any) => parseInt(n.metadata.announcement_id)).filter(Boolean))]
+    const annIds: number[] = [...new Set<number>(announcementNotifs.map((n: any) => parseInt(n.metadata.announcement_id, 10)).filter((id: number) => !isNaN(id) && id > 0))]
     if (annIds.length > 0) {
       const { data: existingAnns } = await supabase
         .from('announcements')

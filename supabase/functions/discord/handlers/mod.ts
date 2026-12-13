@@ -515,7 +515,7 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
       default:
         return createDiscordResponse(`❌ Unknown modal action: \`${action}\``, true)
     }
-  } catch (error) {
+  } catch (error: any) {
     console.error('Modal submission error:', error)
     return createDiscordResponse(`❌ Error: ${error.message}`, true)
   }
@@ -1043,7 +1043,7 @@ async function handleButtonInteraction(supabase: any, interaction: any): Promise
       default:
         return createButtonResponse(`❌ Unknown action: \`${action}\``, true)
     }
-  } catch (error) {
+  } catch (error: any) {
     console.error('Button interaction error:', error)
     return createButtonResponse(`❌ Error: ${error.message}`, true)
   }
@@ -1278,7 +1278,7 @@ export async function routeInteraction(supabase: any, interaction: any): Promise
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
     }
-  } catch (error) {
+  } catch (error: any) {
     console.error(`Command ${commandName} error:`, error)
     return new Response(
       JSON.stringify({

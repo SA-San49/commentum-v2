@@ -143,7 +143,7 @@ export async function handleWarnCommand(supabase: any, moderatorId: string, mode
       `Warning Count: ${warningCount}${autoAction ? ' | ' + autoAction : ''}`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Warn command error:', error)
     return createErrorResponse(`Failed to warn user: ${error.message}`)
   }
@@ -253,7 +253,7 @@ export async function handleUnwarnCommand(supabase: any, moderatorId: string, mo
       `New Warning Count: ${newWarningCount}${liftedAction ? ' | ' + liftedAction : ''}`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Unwarn command error:', error)
     return createErrorResponse(`Failed to remove warning: ${error.message}`)
   }
@@ -342,7 +342,7 @@ export async function handleMuteCommand(supabase: any, moderatorId: string, mode
       `Duration: ${duration} hours | Muted Until: ${new Date(muteUntil).toLocaleString()}`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Mute command error:', error)
     return createErrorResponse(`Failed to mute user: ${error.message}`)
   }
@@ -415,7 +415,7 @@ export async function handleUnmuteCommand(supabase: any, moderatorId: string, mo
       'User can now post and interact normally'
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Unmute command error:', error)
     return createErrorResponse(`Failed to unmute user: ${error.message}`)
   }
@@ -514,7 +514,7 @@ export async function handlePinCommand(supabase: any, moderatorId: string, moder
       `Content: ${comment.content.substring(0, 100)}${comment.content.length > 100 ? '...' : ''}`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Pin command error:', error)
     return createErrorResponse(`Failed to pin comment: ${error.message}`)
   }
@@ -609,7 +609,7 @@ export async function handleUnpinCommand(supabase: any, moderatorId: string, mod
       'Comment is no longer pinned'
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Unpin command error:', error)
     return createErrorResponse(`Failed to unpin comment: ${error.message}`)
   }
@@ -706,7 +706,7 @@ export async function handleLockCommand(supabase: any, moderatorId: string, mode
       `📄 **Content Preview:** ${comment.content.substring(0, 100)}${comment.content.length > 100 ? '...' : ''}`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Lock command error:', error)
     return createErrorResponse(`Failed to lock thread: ${error.message}`)
   }
@@ -802,7 +802,7 @@ export async function handleUnlockCommand(supabase: any, moderatorId: string, mo
       `📅 **Time:** ${new Date().toLocaleString()}`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Unlock command error:', error)
     return createErrorResponse(`Failed to unlock thread: ${error.message}`)
   }
@@ -932,7 +932,7 @@ export async function handleDeleteCommand(supabase: any, moderatorId: string, mo
       true
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Delete command error:', error)
     return createErrorResponse(`Failed to delete comment: ${error.message}`)
   }
@@ -1016,7 +1016,7 @@ export async function handleResolveCommand(supabase: any, moderatorId: string, m
       `📊 **Status:** ${allResolved ? 'All reports resolved' : 'Some reports still pending'}`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Resolve command error:', error)
     return createErrorResponse(`Failed to resolve report: ${error.message}`)
   }
@@ -1065,7 +1065,7 @@ export async function handleQueueCommand(supabase: any, registration: any, userR
       `\n🔧 **Use \`/resolve <comment_id> <reporter_id> <resolution>\` to handle reports**`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Queue command error:', error)
     return createErrorResponse(`Failed to fetch moderation queue: ${error.message}`)
   }
@@ -1163,7 +1163,7 @@ export async function handleBanCommand(supabase: any, moderatorId: string, moder
       `Duration: ${durationText}`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Ban command error:', error)
     return createErrorResponse(`Failed to ban user: ${error.message}`)
   }
@@ -1238,7 +1238,7 @@ export async function handleUnbanCommand(supabase: any, moderatorId: string, mod
       'User can now post and interact normally'
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Unban command error:', error)
     return createErrorResponse(`Failed to unban user: ${error.message}`)
   }
@@ -1330,7 +1330,7 @@ export async function handleShadowbanCommand(supabase: any, moderatorId: string,
       `⚠️ **User's comments will be hidden from others but visible to themselves.**`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Shadowban command error:', error)
     return createErrorResponse(`Failed to shadowban user: ${error.message}`)
   }
@@ -1404,7 +1404,7 @@ export async function handleUnshadowbanCommand(supabase: any, moderatorId: strin
       `✅ **User's comments will now be visible to everyone again.**`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Unshadowban command error:', error)
     return createErrorResponse(`Failed to unshadowban user: ${error.message}`)
   }

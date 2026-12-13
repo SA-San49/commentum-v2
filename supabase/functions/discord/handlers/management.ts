@@ -87,7 +87,7 @@ export async function handleBanCommand(supabase: any, moderatorId: string, moder
       `${shadow ? 'User can still post but others cannot see their content' : 'User cannot post or interact'} | Duration: ${durationText}`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Ban command error:', error)
     return createErrorResponse(`Failed to ban user: ${error.message}`)
   }
@@ -166,7 +166,7 @@ export async function handleUnbanCommand(supabase: any, moderatorId: string, mod
       `✅ **User can now post and interact normally**`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Unban command error:', error)
     return createErrorResponse(`Failed to unban user: ${error.message}`)
   }
@@ -256,7 +256,7 @@ export async function handleShadowbanCommand(supabase: any, moderatorId: string,
       `• User can still vote and report`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Shadowban command error:', error)
     return createErrorResponse(`Failed to shadow ban user: ${error.message}`)
   }
@@ -331,7 +331,7 @@ export async function handleUnshadowbanCommand(supabase: any, moderatorId: strin
       `✅ **User comments are now visible to everyone again**`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Unshadowban command error:', error)
     return createErrorResponse(`Failed to remove shadow ban: ${error.message}`)
   }
@@ -471,7 +471,7 @@ export async function handlePromoteCommand(supabase: any, moderatorId: string, m
       `From ${previousRole} to ${newRole}`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Promote command error:', error)
     return createErrorResponse(`Failed to promote user: ${error.message}`)
   }
@@ -615,7 +615,7 @@ export async function handleDemoteCommand(supabase: any, moderatorId: string, mo
       `✅ **User now has ${newRole} permissions**`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Demote command error:', error)
     return createErrorResponse(`Failed to demote user: ${error.message}`)
   }
@@ -779,7 +779,7 @@ export async function handleConfigCommand(supabase: any, moderatorId: string, mo
 
     return createErrorResponse('Action must be "view" or "update".')
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Config command error:', error)
     return createErrorResponse(`Failed to manage configuration: ${error.message}`)
   }
@@ -842,7 +842,7 @@ export async function handleUserCommand(supabase: any, options: any, userRole: s
 
     return createUserEmbed(userComment, allUserComments || [], discordRegistration, userStatus)
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('User command error:', error)
     return createErrorResponse(`Failed to get user information: ${error.message}`)
   }
@@ -871,7 +871,7 @@ export async function handleCommentCommand(supabase: any, options: any, userRole
     const isMod = ['moderator', 'admin', 'super_admin', 'app_owner', 'owner'].includes(userRole)
     return createCommentEmbed(comment, false, isMod)
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Comment command error:', error)
     return createErrorResponse(`Failed to get comment information: ${error.message}`)
   }
@@ -963,7 +963,7 @@ export async function handleReportCommand(supabase: any, reporterId: string, rep
       `📊 **Comment now has ${comment.report_count + 1} total reports**`
     )
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Report command error:', error)
     return createErrorResponse(`Failed to report comment: ${error.message}`)
   }

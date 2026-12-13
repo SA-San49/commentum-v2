@@ -6,7 +6,7 @@ export interface DiscordNotificationData {
   type: 'comment_created' | 'comment_updated' | 'comment_deleted' | 'user_banned' | 'user_warned' | 'user_unwarned' | 'comment_pinned' | 'comment_unpinned' | 'comment_locked' | 'report_filed' | 'report_resolved' | 'report_dismissed' |
         'user_muted' | 'user_unmuted' | 'user_shadow_banned' | 'user_unshadow_banned' | 'comment_unlocked' | 'moderation_action' | 'config_updated' | 'system_enabled' | 'system_disabled' | 'user_unbanned' | 'bulk_action' | 'vote_cast' | 'vote_removed' | 'announcement_published';
   comment?: {
-    id: number | string;
+    id?: number | string;
     user_id?: string;
     username?: string;
     user_avatar?: string;
@@ -60,6 +60,7 @@ export interface DiscordNotificationData {
   moderator?: {
     id?: string;
     username?: string;
+    avatar?: string;
   };
   reason?: string;
   reportReason?: string;
@@ -217,7 +218,7 @@ function generateModerationButtons(data: DiscordNotificationData): ModerationBut
     const commentId = data.comment.id
     const userId = data.comment.user_id || data.user?.id
     
-    buttons.commentButtonRow = buildActionRow([
+    buttons.commentButtonsRow = buildActionRow([
       // Delete comment button
       buildButton('Delete', BUTTON_STYLES.DANGER, `mod_delete:${commentId}:${userId}`, undefined, '🗑️'),
       // View comment button (link to the comment if we have a URL)
@@ -309,7 +310,7 @@ async function discordBotApi(
     
     return { success: true, data }
     
-  } catch (error) {
+  } catch (error: any) {
     console.error('Discord API request failed:', error)
     return { success: false, error: error.message }
   }
@@ -405,7 +406,7 @@ async function processNotificationInBackground(data: DiscordNotificationData) {
     const supabase: any = createClient(supabaseUrl, supabaseServiceKey)
     
     await sendDiscordNotificationInternal(supabase, data)
-  } catch (error) {
+  } catch (error: any) {
     console.error('Background notification error:', error)
   }
 }
@@ -484,7 +485,7 @@ async function sendDiscordNotificationInternal(supabase: any, data: DiscordNotif
       const needsUserEnrichment  = data.user?.id && !data.user.username
       const needsCommentEnrichment = data.user?.id && !data.comment && !data.media
 
-      if (needsUserEnrichment || needsCommentEnrichment) {
+      if (data.user && (needsUserEnrichment || needsCommentEnrichment)) {
         const { data: enrichedUsers } = await supabase
           .from('commentum_users')
           .select('commentum_username, commentum_user_avatar, commentum_user_notes, commentum_user_last_comment_id')
@@ -645,7 +646,7 @@ async function sendDiscordNotificationInternal(supabase: any, data: DiscordNotif
       notificationId 
     }
 
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error sending Discord notification:', error)
     return { success: false, reason: error.message }
   }
@@ -742,7 +743,7 @@ async function getChannelConfigs(
     }
 
     return channels
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error fetching channel IDs from server_configs:', error)
     return []
   }
@@ -1213,7 +1214,7 @@ function buildInteractiveButtons(data: DiscordNotificationData): ActionRowCompon
               isMuted ? undefined : `mod_mute:${data.comment.user_id}`, 
               undefined, 
               '🔇',
-              isMuted
+              Boolean(isMuted)
             ),
           ]))
           

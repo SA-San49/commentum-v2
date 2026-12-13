@@ -64,6 +64,7 @@ serve(async (req) => {
           .catch((err) => console.error('[media] background Dantotsu sync failed:', err))
       : Promise.resolve()
 
+    // @ts-ignore EdgeRuntime is provided by the Supabase edge runtime
     if (typeof EdgeRuntime !== 'undefined' && EdgeRuntime.waitUntil) {
       // @ts-ignore EdgeRuntime is provided by the Supabase edge runtime
       EdgeRuntime.waitUntil(syncPromise)
@@ -125,7 +126,7 @@ serve(async (req) => {
         : q.eq('media_id', media_id).eq('client_type', client_type)
 
     // Build order by
-    let orderBy = { created_at: 'desc' }
+    let orderBy: Record<string, string> = { created_at: 'desc' }
     switch (sort) {
       case 'oldest':
         orderBy = { created_at: 'asc' }

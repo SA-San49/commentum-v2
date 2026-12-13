@@ -72,7 +72,7 @@ serve(async (req) => {
           { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
-      moderatorRole = adminVerification.role
+      moderatorRole = adminVerification.role || 'user'
     }
 
     switch (action) {

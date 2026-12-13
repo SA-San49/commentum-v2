@@ -129,7 +129,7 @@ export async function handleAutocomplete(supabase: any, interaction: any): Promi
     }
 
     return createAutocompleteResponse([])
-  } catch (error) {
+  } catch (error: any) {
     console.error('Autocomplete error:', error)
     return createAutocompleteResponse([])
   }
