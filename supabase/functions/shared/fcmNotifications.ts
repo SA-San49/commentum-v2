@@ -77,6 +77,13 @@ export interface FcmNotificationPayload {
     username?: string
     avatar?: string
   }
+
+  // Target user info (optional context passed by moderation handlers)
+  user?: {
+    id?: string
+    username?: string
+    notes?: string
+  }
   // Extra context
   reason?: string
   voteType?: 'upvote' | 'downvote'
