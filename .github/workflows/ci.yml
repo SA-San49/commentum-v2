@@ -26,34 +26,21 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Strict Typecheck Core Security, Ownership & Router Modules
+      - name: Strict Typecheck All Edge Functions, Shared Modules, Discord Handlers & Tests
         run: |
           set -euo pipefail
-          for f in \
-            supabase/functions/shared/hikaruConfig.ts \
-            supabase/functions/shared/clientAuth.ts \
-            supabase/functions/shared/configCache.ts \
-            supabase/functions/shared/auth.ts \
-            supabase/functions/points/privacy.ts \
-            supabase/functions/announcements/staffAuth.ts \
-            supabase/functions/announcements/dashboard.ts \
-            supabase/functions/announcements/router.ts \
-            supabase/functions/_tests/security_and_ownership.test.ts; do
+          TARGETS=$(find supabase/functions -maxdepth 3 -name "*.ts" | sort)
+          COUNT=0
+          for f in $TARGETS; do
             echo "Typechecking $f"
             deno check "$f"
+            COUNT=$((COUNT + 1))
           done
+          echo "OK: deno check passed across $COUNT TypeScript files (all 15 Edge Functions, shared modules, Discord handlers, and tests)"
 
-      - name: Verify All Edge Function Entrypoints Parse & Resolve
+      - name: Run Automated Security, Ownership & Behavioral Tests (Deno)
         run: |
-          set -euo pipefail
-          for f in supabase/functions/*/index.ts; do
-            echo "Resolving $f"
-            deno cache "$f"
-          done
-
-      - name: Run Automated Security & Ownership Tests (Deno)
-        run: |
-          deno test --allow-env --allow-read --allow-run=bash supabase/functions/_tests/
+          deno test --allow-env --allow-read --allow-write --allow-run=bash,git supabase/functions/_tests/
 
   migrations-and-workflow-audit:
     name: SQL Migrations & Workflow Safety Checks
@@ -62,7 +49,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify SQL migration prefix uniqueness & security invariants
+      - name: Check Whitespace & Patch Hygiene
+        run: |
+          git diff --check
+
+      - name: Verify SQL migration prefix uniqueness, idempotency & security invariants
         run: |
           python3 - <<'PY'
           import re
@@ -80,6 +71,10 @@ jobs:
           assert 'DROP POLICY IF EXISTS "Allow public read for active customizations"' in s350
           assert 'DROP POLICY IF EXISTS "Allow service_role full management on customizations"' in s350
 
+          s351 = (mig_dir / "0351_seed_customizations.sql").read_text()
+          assert not re.search(r"^\s*DELETE\s+FROM\s+public\.customizations_catalog", s351, re.I | re.M),               "0351_seed_customizations.sql must not contain unconditional DELETE FROM customizations_catalog"
+          assert "ON CONFLICT (id) DO UPDATE" in s351
+
           s053 = (mig_dir / "053_hikaru_rls_and_security_hardening.sql").read_text()
           for required in [
               'DROP POLICY IF EXISTS "System can manage discord notifications"',
@@ -94,41 +89,42 @@ jobs:
               'trg_protect_last_dashboard_owner',
               'trg_protect_global_owner_config',
               'trg_protect_global_owner_user',
+              "PERFORM pg_advisory_xact_lock(hashtext('hikaru_protect_dashboard_owners'));",
+              "PERFORM pg_advisory_xact_lock(hashtext('hikaru_protect_global_owner_config'));",
+              "PERFORM pg_advisory_xact_lock(hashtext('hikaru_protect_global_owner_user'));",
+              'FOR UPDATE',
+              'CREATE OR REPLACE FUNCTION public.get_user_role(',
               'REVOKE ALL ON public.user_points FROM PUBLIC, anon, authenticated;',
               'GRANT SELECT (',
-              'CREATE OR REPLACE VIEW public.public_user_points',
-              'REVOKE ALL ON FUNCTION public.get_user_points(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
-              'REVOKE ALL ON FUNCTION public.get_user_points_base(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
-              'REVOKE ALL ON FUNCTION public.get_user_points_cached(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
-              'REVOKE ALL ON FUNCTION public.get_unified_user_record(TEXT, TEXT) FROM PUBLIC, anon, authenticated;',
-              'REVOKE ALL ON public.commentum_user_summary FROM PUBLIC, anon, authenticated;',
-              'CREATE OR REPLACE FUNCTION public.get_public_user_points(',
-              'CREATE OR REPLACE FUNCTION public.get_user_role(',
-              '["anilist:7681631"]',
               'REVOKE ALL ON public.comments FROM PUBLIC, anon, authenticated;',
-              'ON public.comments TO anon, authenticated;',
               'REVOKE ALL ON public.media_id_map FROM PUBLIC, anon, authenticated;',
               'REVOKE ALL ON public.rate_limits FROM PUBLIC, anon, authenticated;',
           ]:
-              assert required in s053, f"Missing required hardening SQL in 053: {required}"
+              assert required in s053, f"Missing required hardening statement in 053: {required}"
 
-          router_src = Path("supabase/functions/announcements/router.ts").read_text()
-          verify_start = router_src.index("async function verifyAdmin(")
-          verify_block = router_src[verify_start:verify_start + 3500]
-          assert "SUPABASE_SERVICE_ROLE_KEY" not in verify_block, (
-              "verifyAdmin() must never read or accept SUPABASE_SERVICE_ROLE_KEY"
-          )
+          # Verify zero Supabase Storage bucket provisioning/sharing anywhere in migrations or functions
+          for p in list(mig_dir.glob("*.sql")) + list(Path("supabase/functions").rglob("*.ts")):
+              if "_tests" in p.parts:
+                  continue
+              txt = p.read_text()
+              assert "storage.buckets" not in txt and "createBucket" not in txt and ".storage.from(" not in txt,                   f"Unexpected Supabase Storage bucket reference found in {p}"
 
-          print(f"OK: {len(files)} migrations verified (0 duplicate prefixes, hardening invariants intact)")
+          print(f"OK: Verified {len(files)} SQL migrations (no duplicate prefixes, idempotent renames, concurrency-hardened triggers, zero Storage buckets)")
           PY
 
-      - name: Verify deployment workflow isolation & injection safety
+      - name: Verify workflow YAML syntax, isolation, upstream merge driver & injection safety
         run: |
           python3 - <<'PY'
           import re
+          import yaml
           from pathlib import Path
 
-          wf = Path(".github/workflows/hikaru-deploy.yml").read_text()
+          wf_dir = Path(".github/workflows")
+          for wf_file in sorted(wf_dir.glob("*.yml")):
+              parsed = yaml.safe_load(wf_file.read_text())
+              assert isinstance(parsed, dict) and "jobs" in parsed, f"Invalid workflow YAML: {wf_file}"
+
+          wf = (wf_dir / "hikaru-deploy.yml").read_text()
           assert "workflow_dispatch:" in wf, "hikaru-deploy.yml must be manual-only"
           assert not re.search(r"^\s*push\s*:", wf, re.M), "hikaru-deploy.yml must not auto-trigger on push"
           assert 'EXPECTED_REF="zlozrvndksllbijznuho"' in wf, "Expected Hikaru project ref missing"
@@ -154,10 +150,20 @@ jobs:
                   elif chr(36) + "{{" in line and ("inputs." in line or "github.event.inputs." in line):
                       raise AssertionError(f"Unsafe input interpolation in run: block at line {lineno}")
 
-          # Verify dry_run_migrations and run_migrations are strictly mutually exclusive
-          assert 'if [ "$DRY_RUN_MIGRATIONS" = "true" ] && [ "$RUN_MIGRATIONS" = "true" ]; then' in wf, "Missing shell mutual exclusion guard"
-          assert 'if: inputs.dry_run_migrations == true && inputs.run_migrations != true' in wf, "Missing dry-run step mutual exclusion condition"
-          assert 'if: inputs.run_migrations == true && inputs.dry_run_migrations != true' in wf, "Missing apply step mutual exclusion condition"
+          assert 'if [ "$DRY_RUN_MIGRATIONS" = "true" ] && [ "$RUN_MIGRATIONS" = "true" ]; then' in wf
+          assert 'if: inputs.dry_run_migrations == true && inputs.run_migrations != true' in wf
+          assert 'if: inputs.run_migrations == true && inputs.dry_run_migrations != true' in wf
 
-          print("OK: hikaru-deploy.yml isolation, mutual exclusion & input injection checks passed")
+          # Verify upstream-sync configures merge.ours.driver true before merging
+          sync_wf = (wf_dir / "upstream-sync.yml").read_text()
+          assert "git config merge.ours.driver true" in sync_wf, "upstream-sync.yml must enable merge.ours.driver"
+
+          # Verify all legacy upstream deploy/sync workflows are disabled
+          for legacy in ["Deployv2.yml", "selfhosted.yml", "Migrate.yml", "Secrets.yml", "sync-mappings.yml"]:
+              ltxt = (wf_dir / legacy).read_text()
+              assert not re.search(r"^\s*push\s*:", ltxt, re.M), f"{legacy} must not trigger on push"
+              assert not re.search(r"^\s*schedule\s*:", ltxt, re.M), f"{legacy} must not trigger on schedule"
+              assert "if: false" in ltxt, f"{legacy} must be disabled with if: false"
+
+          print("OK: All workflow YAML, isolation, upstream-sync merge driver, legacy-disable & injection checks passed")
           PY

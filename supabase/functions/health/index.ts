@@ -70,7 +70,7 @@ const ENDPOINTS = [
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: { 'Access-Control-Allow-Origin': '*' } })
+    return new Response('ok', { headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type' } })
   }
 
   const BASE_URL = getHikaruHealthBaseUrl()
@@ -109,7 +109,7 @@ serve(async (req) => {
           status: 'down',
           http_status: null,
           latency_ms: Date.now() - start,
-          error: err instanceof Error ? err.message : String(err),
+          error: err instanceof Error && err.name === 'TimeoutError' ? 'timeout' : 'unreachable',
         }
       }
     })

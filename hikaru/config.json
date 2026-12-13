@@ -25,7 +25,14 @@
       "SUPABASE_ACCESS_TOKEN",
       "SUPABASE_PROJECT_REFV2",
       "SUPABASE_DB_PASSWORD"
-    ]
+    ],
+    "isolation": {
+      "independentFromHikaruAppProject": true,
+      "sharedDatabaseWithOtherProjects": false,
+      "sharedStorageBucketsWithOtherProjects": false,
+      "createsOrConfiguresStorageBuckets": false,
+      "note": "Each Supabase project has its own independent PostgreSQL database and independent Storage buckets. This Commentum v2 repository targets only hikaru-commentum (zlozrvndksllbijznuho) and does not create, configure, or share any Supabase Storage buckets."
+    }
   },
   "hardening": {
     "migrationPrefixRenames": {

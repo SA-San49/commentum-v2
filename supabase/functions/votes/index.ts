@@ -6,7 +6,8 @@ import { getConfigs } from '../shared/configCache.ts'
 import { checkRateLimits, rateLimitedResponse } from '../shared/rateLimit.ts'
 import { getActiveRestriction, restrictionResponse } from '../shared/restrictions.ts'
 import { verifyClientToken } from '../shared/clientAuth.ts'
-import { extractAuthToken } from '../shared/auth.ts'
+import { extractAuthToken, formatProviderIdentity, isSameProviderIdentity } from '../shared/auth.ts'
+import { applyProviderVote } from './voteLogic.ts'
 import {
   danAuthenticate,
   getDanModAuth,
@@ -97,14 +98,20 @@ serve(async (req) => {
       )
     }
     const user_id = verifiedUser.provider_user_id
+    const qualifiedVoterKey = formatProviderIdentity(verifiedUser.provider, user_id)
+    if (!qualifiedVoterKey) {
+      return new Response(
+        JSON.stringify({ error: 'Invalid authenticated provider identity' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
 
-
-    // Rate limit votes per user (per minute + per hour)
+    // Rate limit votes per provider-qualified user identity (per minute + per hour)
     {
       const cfg = await getConfigs(supabase, ['rate_limit_votes_per_minute', 'rate_limit_votes_per_hour'])
       const rl = await checkRateLimits(supabase, [
-        { key: `vote:min:${user_id}`, limit: Number(cfg.rate_limit_votes_per_minute ?? 20), windowSec: 60 },
-        { key: `vote:hr:${user_id}`, limit: Number(cfg.rate_limit_votes_per_hour ?? 100), windowSec: 3600 },
+        { key: `vote:min:${qualifiedVoterKey}`, limit: Number(cfg.rate_limit_votes_per_minute ?? 20), windowSec: 60 },
+        { key: `vote:hr:${qualifiedVoterKey}`, limit: Number(cfg.rate_limit_votes_per_hour ?? 100), windowSec: 3600 },
       ])
       if (!rl.allowed) {
         return rateLimitedResponse(`Too many votes. Try again in ${rl.retryAfter}s.`, rl.retryAfter, corsHeaders)
@@ -124,55 +131,24 @@ serve(async (req) => {
     }
 
 
-    // Parse current votes
-    const userVotes = comment.user_votes ? JSON.parse(comment.user_votes) : {}
-    const currentVote = userVotes[user_id]
-
-    let newUpvotes = comment.upvotes
-    let newDownvotes = comment.downvotes
-
-    // Handle vote logic
-    if (vote_type === 'upvote') {
-      if (currentVote === 'upvote') {
-        // Remove upvote
-        delete userVotes[user_id]
-        newUpvotes--
-      } else if (currentVote === 'downvote') {
-        // Change from downvote to upvote
-        userVotes[user_id] = 'upvote'
-        newDownvotes--
-        newUpvotes++
-      } else {
-        // New upvote
-        userVotes[user_id] = 'upvote'
-        newUpvotes++
-      }
-    } else if (vote_type === 'downvote') {
-      if (currentVote === 'downvote') {
-        // Remove downvote
-        delete userVotes[user_id]
-        newDownvotes--
-      } else if (currentVote === 'upvote') {
-        // Change from upvote to downvote
-        userVotes[user_id] = 'downvote'
-        newUpvotes--
-        newDownvotes++
-      } else {
-        // New downvote
-        userVotes[user_id] = 'downvote'
-        newDownvotes++
-      }
-    } else if (vote_type === 'remove') {
-      // Remove vote
-      if (currentVote === 'upvote') {
-        newUpvotes--
-      } else if (currentVote === 'downvote') {
-        newDownvotes--
-      }
-      delete userVotes[user_id]
-    }
-
-    const newVoteScore = newUpvotes - newDownvotes
+    // Apply provider-qualified vote transition with safe same-provider legacy key migration
+    const voteResult = applyProviderVote({
+      rawUserVotes: comment.user_votes,
+      upvotes: comment.upvotes,
+      downvotes: comment.downvotes,
+      voterProvider: verifiedUser.provider,
+      voterUserId: user_id,
+      commentClientType: comment.client_type,
+      voteType: vote_type,
+    })
+    const {
+      userVotes,
+      currentVote,
+      nextVote,
+      upvotes: newUpvotes,
+      downvotes: newDownvotes,
+      voteScore: newVoteScore,
+    } = voteResult
 
     // Update comment
     const { data: updatedComment, error: updateError } = await supabase
@@ -259,7 +235,7 @@ serve(async (req) => {
 
       // Queue FCM Push Notification (non-blocking) - notify the comment author
       // Don't send if user is voting on their own comment
-      if (comment.user_id !== user_id) {
+      if (!isSameProviderIdentity(comment.client_type, comment.user_id, verifiedUser.provider, user_id)) {
         queueFcmNotification({
           type: voteAction === 'vote_removed' ? 'vote_removed' : 'vote_cast',
           targetUserId: comment.user_id,
@@ -325,7 +301,7 @@ serve(async (req) => {
       voteScore: newVoteScore,
       upvotes: newUpvotes,
       downvotes: newDownvotes,
-      userVote: userVotes[user_id] || null
+      userVote: nextVote
     }),
     { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
   )

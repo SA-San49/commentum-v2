@@ -82,6 +82,9 @@ jobs:
           git checkout -b "$BRANCH" origin/main
 
           set +e
+          # Enable the Git `merge=ours` custom merge driver referenced by .gitattributes
+          # so Hikaru-protected files are preserved during upstream merges
+          git config merge.ours.driver true
           git merge --no-commit --no-ff upstream/main
           MERGE_EXIT=$?
           set -e

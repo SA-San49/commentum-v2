@@ -307,8 +307,8 @@ serve(async (req) => {
         : isStaff
           ? []
           : action === 'edit'
-            ? [{ key: `edit:hr:${user_id}`, limit: Number(configs.rate_limit_edits_per_hour ?? 30), windowSec: 3600 }]
-            : [{ key: `delete:hr:${user_id}`, limit: Number(configs.rate_limit_deletes_per_hour ?? 30), windowSec: 3600 }]
+            ? [{ key: `edit:hr:${effectiveClientType}:${user_id}`, limit: Number(configs.rate_limit_edits_per_hour ?? 30), windowSec: 3600 }]
+            : [{ key: `delete:hr:${effectiveClientType}:${user_id}`, limit: Number(configs.rate_limit_deletes_per_hour ?? 30), windowSec: 3600 }]
       const rl = await checkRateLimits(supabase, rules)
       if (!rl.allowed) {
         return rateLimitedResponse(`Too many ${action} requests. Try again in ${rl.retryAfter}s.`, rl.retryAfter, corsHeaders)

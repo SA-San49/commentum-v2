@@ -1016,7 +1016,7 @@ async function handleGlobalCommandSync(): Promise<Response> {
     return new Response(
       JSON.stringify({ 
         error: 'Internal server error during global command sync',
-        details: error.message
+        details: 'Command sync request failed'
       }),
       { status: 500, headers: { 'Content-Type': 'application/json' } }
     )

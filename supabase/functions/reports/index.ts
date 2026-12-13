@@ -177,9 +177,10 @@ async function handleCreateReport(supabase: any, params: any) {
   // Rate limit reports per user (per minute + per hour)
   {
     const cfg = await getConfigs(supabase, ['rate_limit_reports_per_minute', 'rate_limit_reports_per_hour'])
+    const reporterScope = `${String(reporter_info?.client_type || 'unknown').toLowerCase()}:${reporter_id}`
     const rl = await checkRateLimits(supabase, [
-      { key: `report:min:${reporter_id}`, limit: Number(cfg.rate_limit_reports_per_minute ?? 3), windowSec: 60 },
-      { key: `report:hr:${reporter_id}`, limit: Number(cfg.rate_limit_reports_per_hour ?? 10), windowSec: 3600 },
+      { key: `report:min:${reporterScope}`, limit: Number(cfg.rate_limit_reports_per_minute ?? 3), windowSec: 60 },
+      { key: `report:hr:${reporterScope}`, limit: Number(cfg.rate_limit_reports_per_hour ?? 10), windowSec: 3600 },
     ])
     if (!rl.allowed) {
       return rateLimitedResponse(`Too many reports. Try again in ${rl.retryAfter}s.`, rl.retryAfter, corsHeaders)

@@ -2,8 +2,9 @@
 -- MIGRATION 035 (SEED): POPULATE CUSTOMIZATIONS CATALOG
 -- Items priced in Points (4,100+ points)
 -- Staff roles (owner, app_owner, super_admin, admin, mod) get 100% free access
--- Clean up any legacy experimental frames
-DELETE FROM public.customizations_catalog WHERE type = 'frame';
+-- Hikaru safety fix: removed unconditional `DELETE FROM public.customizations_catalog WHERE type = 'frame';`
+-- so re-running this renamed migration on an existing database cannot wipe custom or operator-added frames.
+-- Seed rows below remain fully idempotent via ON CONFLICT (id) DO UPDATE.
 
 INSERT INTO public.customizations_catalog (
     id, type, title, category, url, asset_id, description, points_required, metadata, display_order

@@ -9,7 +9,7 @@ import { resolveMediaById, isUnknownMediaTitle } from '../shared/mediaResolver.t
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
 // Media this isolate has already served once (later loads never wait on Dantotsu)

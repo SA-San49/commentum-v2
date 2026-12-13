@@ -315,7 +315,7 @@ async function handleGetHistory(supabase: any, body: any) {
     query = query.eq('client_type', client_type).like('type', `${type}%`)
   } else {
     // 'all' notifications: include both user's client_type and anymex app announcements
-    query = query.or(`client_type.eq.${client_type},client_type.eq.${HIKARU_APP_ID}`)
+    query = query.in('client_type', [client_type, HIKARU_APP_ID])
   }
 
   if (unreadOnly === true) {
@@ -384,7 +384,7 @@ async function handleGetHistory(supabase: any, body: any) {
   } else if (type) {
     unreadQuery = unreadQuery.eq('client_type', client_type).like('type', `${type}%`)
   } else {
-    unreadQuery = unreadQuery.or(`client_type.eq.${client_type},client_type.eq.${HIKARU_APP_ID}`)
+    unreadQuery = unreadQuery.in('client_type', [client_type, HIKARU_APP_ID])
   }
 
   const { count: unreadCount } = await unreadQuery
@@ -465,7 +465,7 @@ async function handleMarkAllRead(supabase: any, body: any) {
   } else if (type) {
     query = query.eq('client_type', client_type).like('type', `${type}%`)
   } else {
-    query = query.or(`client_type.eq.${client_type},client_type.eq.${HIKARU_APP_ID}`)
+    query = query.in('client_type', [client_type, HIKARU_APP_ID])
   }
 
   const { data: updatedRows, error } = await query
@@ -499,7 +499,7 @@ async function handleGetUnreadCount(supabase: any, body: any) {
     .from('notifications')
     .select('*', { count: 'exact', head: true })
     .eq('user_id', user_id)
-    .or(`client_type.eq.${client_type},client_type.eq.${HIKARU_APP_ID}`)
+    .in('client_type', [client_type, HIKARU_APP_ID])
     .eq('is_read', false)
 
   if (error) {

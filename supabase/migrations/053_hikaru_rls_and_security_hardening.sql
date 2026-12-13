@@ -731,11 +731,17 @@ DECLARE
 BEGIN
   IF TG_OP = 'DELETE' THEN
     IF OLD.role = 'owner' AND COALESCE(OLD.is_active, true) THEN
+      -- Serialize concurrent owner mutations across transactions under READ COMMITTED
+      PERFORM pg_advisory_xact_lock(hashtext('hikaru_protect_dashboard_owners'));
       SELECT COUNT(*) INTO v_remaining_owners
-      FROM public.dashboard_users
-      WHERE role = 'owner'
-        AND COALESCE(is_active, true) = true
-        AND id <> OLD.id;
+      FROM (
+        SELECT 1
+        FROM public.dashboard_users
+        WHERE role = 'owner'
+          AND COALESCE(is_active, true) = true
+          AND id <> OLD.id
+        FOR UPDATE
+      ) AS remaining_active_owners;
       IF v_remaining_owners = 0 THEN
         RAISE EXCEPTION 'Cannot delete the last active global owner account';
       END IF;
@@ -746,11 +752,17 @@ BEGIN
   IF TG_OP = 'UPDATE' THEN
     IF OLD.role = 'owner' AND COALESCE(OLD.is_active, true)
        AND (NEW.role <> 'owner' OR NOT COALESCE(NEW.is_active, true)) THEN
+      -- Serialize concurrent owner mutations across transactions under READ COMMITTED
+      PERFORM pg_advisory_xact_lock(hashtext('hikaru_protect_dashboard_owners'));
       SELECT COUNT(*) INTO v_remaining_owners
-      FROM public.dashboard_users
-      WHERE role = 'owner'
-        AND COALESCE(is_active, true) = true
-        AND id <> OLD.id;
+      FROM (
+        SELECT 1
+        FROM public.dashboard_users
+        WHERE role = 'owner'
+          AND COALESCE(is_active, true) = true
+          AND id <> OLD.id
+        FOR UPDATE
+      ) AS remaining_active_owners;
       IF v_remaining_owners = 0 THEN
         RAISE EXCEPTION 'Cannot demote or deactivate the last active global owner account';
       END IF;
@@ -781,12 +793,14 @@ DECLARE
 BEGIN
   IF TG_OP = 'DELETE' THEN
     IF OLD.key = 'owner_users' THEN
+      PERFORM pg_advisory_xact_lock(hashtext('hikaru_protect_global_owner_config'));
       RAISE EXCEPTION 'Cannot delete owner_users configuration';
     END IF;
     RETURN OLD;
   END IF;
 
   IF (TG_OP = 'INSERT' OR TG_OP = 'UPDATE') AND NEW.key = 'owner_users' THEN
+    PERFORM pg_advisory_xact_lock(hashtext('hikaru_protect_global_owner_config'));
     BEGIN
       v_parsed := NEW.value::jsonb;
     EXCEPTION WHEN OTHERS THEN
@@ -927,20 +941,23 @@ SET search_path = public
 AS $$
 BEGIN
   IF TG_OP = 'DELETE' THEN
-    IF OLD.commentum_client_type = 'anilist' AND OLD.commentum_user_id = '7681631' THEN
+    IF LOWER(TRIM(COALESCE(OLD.commentum_client_type, ''))) = 'anilist'
+       AND TRIM(COALESCE(OLD.commentum_user_id, '')) = '7681631' THEN
+      PERFORM pg_advisory_xact_lock(hashtext('hikaru_protect_global_owner_user'));
       RAISE EXCEPTION 'Cannot delete protected global owner user record';
     END IF;
     RETURN OLD;
   END IF;
 
   IF TG_OP = 'UPDATE'
-     AND OLD.commentum_client_type = 'anilist'
-     AND OLD.commentum_user_id = '7681631' THEN
-    IF NEW.commentum_client_type IS DISTINCT FROM 'anilist'
-       OR NEW.commentum_user_id IS DISTINCT FROM '7681631' THEN
+     AND LOWER(TRIM(COALESCE(OLD.commentum_client_type, ''))) = 'anilist'
+     AND TRIM(COALESCE(OLD.commentum_user_id, '')) = '7681631' THEN
+    PERFORM pg_advisory_xact_lock(hashtext('hikaru_protect_global_owner_user'));
+    IF LOWER(TRIM(COALESCE(NEW.commentum_client_type, ''))) IS DISTINCT FROM 'anilist'
+       OR TRIM(COALESCE(NEW.commentum_user_id, '')) IS DISTINCT FROM '7681631' THEN
       RAISE EXCEPTION 'Cannot reassign provider or user_id of protected global owner user record';
     END IF;
-    IF NEW.commentum_user_role IS DISTINCT FROM 'owner' THEN
+    IF LOWER(TRIM(COALESCE(NEW.commentum_user_role, ''))) IS DISTINCT FROM 'owner' THEN
       RAISE EXCEPTION 'Cannot demote protected global owner user record';
     END IF;
     IF COALESCE(NEW.commentum_user_banned, false)

@@ -1,3 +1,4 @@
+import { applyProviderVote, parseUserVotesMap } from '../votes/voteLogic.ts'
 import { handleAnnouncementsRequest } from '../announcements/router.ts'
 import {
   canModerate,
@@ -2241,4 +2242,390 @@ registerTest('final-audit authz & anti-abuse: provider-scoped comment deletion, 
   const targetCalls = moderationSrc.match(/await resolveModerationTargets\(/g) || []
   assertEquals(targetCalls.length, 6, 'All 6 user moderation handlers in moderation/index.ts must use resolveModerationTargets')
   assert(moderationSrc.includes('Multiple providers found for target_user_id; specify target_client_type explicitly'))
+})
+// ============================================================================
+// FINAL AUDIT REGRESSION TESTS (Areas A, B, C, D, E, F, G)
+// ============================================================================
+
+async function runCmd(cmd: string, args: string[], cwd?: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  if (isDeno) {
+    const command = new (globalThis as any).Deno.Command(cmd, {
+      args,
+      cwd,
+      stdout: 'piped',
+      stderr: 'piped',
+    })
+    const out = await command.output()
+    const dec = new TextDecoder()
+    return {
+      code: out.code,
+      stdout: dec.decode(out.stdout),
+      stderr: dec.decode(out.stderr),
+    }
+  }
+  const cp = await import('node:child_process')
+  const res = cp.spawnSync(cmd, args, { cwd, encoding: 'utf8' })
+  return {
+    code: res.status ?? 1,
+    stdout: res.stdout || '',
+    stderr: res.stderr || '',
+  }
+}
+
+async function makeTempDir(prefix: string): Promise<string> {
+  if (isDeno) {
+    return await (globalThis as any).Deno.makeTempDir({ prefix })
+  }
+  const fs = await import('node:fs/promises')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  return await fs.mkdtemp(path.join(os.tmpdir(), prefix))
+}
+
+async function writeTextFile(pathStr: string, content: string): Promise<void> {
+  if (isDeno) {
+    const idx = pathStr.lastIndexOf('/')
+    if (idx > 0) {
+      await (globalThis as any).Deno.mkdir(pathStr.slice(0, idx), { recursive: true })
+    }
+    await (globalThis as any).Deno.writeTextFile(pathStr, content)
+    return
+  }
+  const fs = await import('node:fs/promises')
+  const path = await import('node:path')
+  await fs.mkdir(path.dirname(pathStr), { recursive: true })
+  await fs.writeFile(pathStr, content, 'utf8')
+}
+
+async function readTextFile(pathStr: string): Promise<string> {
+  if (isDeno) {
+    return await (globalThis as any).Deno.readTextFile(pathStr)
+  }
+  const fs = await import('node:fs/promises')
+  return await fs.readFile(pathStr, 'utf8')
+}
+
+async function removeDir(pathStr: string): Promise<void> {
+  if (isDeno) {
+    await (globalThis as any).Deno.remove(pathStr, { recursive: true })
+    return
+  }
+  const fs = await import('node:fs/promises')
+  await fs.rm(pathStr, { recursive: true, force: true })
+}
+
+registerTest('Area A: migration 0351 has no destructive blanket frame DELETE and all 8 renamed migrations are idempotent', async () => {
+  const s0351 = await readRepoFile('supabase/migrations/0351_seed_customizations.sql')
+  assert(
+    !/^\s*DELETE\s+FROM\s+public\.customizations_catalog/im.test(s0351),
+    '0351_seed_customizations.sql must NOT execute an unconditional DELETE FROM public.customizations_catalog'
+  )
+  assert(
+    s0351.includes('ON CONFLICT (id) DO UPDATE'),
+    '0351_seed_customizations.sql must use idempotent ON CONFLICT (id) DO UPDATE'
+  )
+
+  const idempotencyChecks: Array<[string, string[]]> = [
+    ['supabase/migrations/0250_expand_notification_preferences.sql', ['ADD COLUMN IF NOT EXISTS']],
+    ['supabase/migrations/0251_dantotsu_mod_tokens.sql', ['CREATE TABLE IF NOT EXISTS', 'DROP POLICY IF EXISTS']],
+    ['supabase/migrations/0310_drop_comments_media_type_check.sql', ['DROP CONSTRAINT IF EXISTS']],
+    ['supabase/migrations/0311_user_points_leaderboard_rank.sql', ['CREATE OR REPLACE FUNCTION']],
+    ['supabase/migrations/0330_sync_user_role_to_comments.sql', ['CREATE OR REPLACE FUNCTION', 'DROP TRIGGER IF EXISTS']],
+    ['supabase/migrations/0331_decorations_enabled_flag.sql', ['ON CONFLICT (key) DO NOTHING']],
+    ['supabase/migrations/0350_customizations_catalog.sql', ['CREATE TABLE IF NOT EXISTS', 'DROP POLICY IF EXISTS', 'ADD COLUMN IF NOT EXISTS']],
+  ]
+  for (const [file, markers] of idempotencyChecks) {
+    const sql = await readRepoFile(file)
+    for (const marker of markers) {
+      assert(sql.includes(marker), `${file} missing idempotency guard: ${marker}`)
+    }
+  }
+})
+
+registerTest('Area B: real git merge with merge.ours.driver true preserves protected Hikaru files and halts on non-protected conflicts', async () => {
+  const gitattributes = await readRepoFile('.gitattributes')
+  const upstreamSyncWf = await readRepoFile('.github/workflows/upstream-sync.yml')
+  assert(
+    upstreamSyncWf.includes('git config merge.ours.driver true'),
+    'upstream-sync.yml must configure git config merge.ours.driver true before merging'
+  )
+
+  const tmpDir = await makeTempDir('hikaru-merge-ours-')
+  try {
+    const git = async (...args: string[]) => {
+      const res = await runCmd('git', args, tmpDir)
+      return res
+    }
+
+    assertEquals((await git('init', '-b', 'main')).code, 0)
+    assertEquals((await git('config', 'user.email', 'test@hikaru.local')).code, 0)
+    assertEquals((await git('config', 'user.name', 'Hikaru Test')).code, 0)
+    // Match exact driver config in .github/workflows/upstream-sync.yml
+    assertEquals((await git('config', 'merge.ours.driver', 'true')).code, 0)
+
+    // Base commit shared between origin and upstream
+    await writeTextFile(`${tmpDir}/.gitattributes`, gitattributes)
+    await writeTextFile(`${tmpDir}/hikaru/config.json`, '{"projectRef":"base"}\n')
+    await writeTextFile(`${tmpDir}/.github/workflows/Deployv2.yml`, 'name: Base\n')
+    await writeTextFile(`${tmpDir}/supabase/functions/ping/index.ts`, 'export const v = "base"\n')
+    assertEquals((await git('add', '-A')).code, 0)
+    assertEquals((await git('commit', '-m', 'base')).code, 0)
+
+    // Upstream branch makes conflicting edits to BOTH protected Hikaru files and a normal file
+    assertEquals((await git('checkout', '-b', 'upstream-protected-only')).code, 0)
+    await writeTextFile(`${tmpDir}/hikaru/config.json`, '{"projectRef":"upstream-overwrite"}\n')
+    await writeTextFile(`${tmpDir}/.github/workflows/Deployv2.yml`, 'name: Upstream Auto Deploy\n')
+    assertEquals((await git('add', '-A')).code, 0)
+    assertEquals((await git('commit', '-m', 'upstream modifies protected files')).code, 0)
+
+    assertEquals((await git('checkout', '-b', 'upstream-unprotected-conflict')).code, 0)
+    await writeTextFile(`${tmpDir}/supabase/functions/ping/index.ts`, 'export const v = "upstream"\n')
+    assertEquals((await git('add', '-A')).code, 0)
+    assertEquals((await git('commit', '-m', 'upstream modifies unprotected file')).code, 0)
+
+    // Hikaru main customizes protected files AND the normal file
+    assertEquals((await git('checkout', 'main')).code, 0)
+    await writeTextFile(`${tmpDir}/hikaru/config.json`, '{"projectRef":"zlozrvndksllbijznuho"}\n')
+    await writeTextFile(`${tmpDir}/.github/workflows/Deployv2.yml`, 'name: Disabled for Hikaru\n')
+    await writeTextFile(`${tmpDir}/supabase/functions/ping/index.ts`, 'export const v = "hikaru"\n')
+    assertEquals((await git('add', '-A')).code, 0)
+    assertEquals((await git('commit', '-m', 'hikaru customizations')).code, 0)
+
+    // Case 1: Merging conflicting changes to protected files succeeds and keeps Hikaru versions intact
+    const mergeProtected = await git('merge', '--no-commit', '--no-ff', 'upstream-protected-only')
+    assertEquals(mergeProtected.code, 0, `Expected clean merge=ours resolution, got stderr: ${mergeProtected.stderr}`)
+    assertEquals(
+      await readTextFile(`${tmpDir}/hikaru/config.json`),
+      '{"projectRef":"zlozrvndksllbijznuho"}\n'
+    )
+    assertEquals(
+      await readTextFile(`${tmpDir}/.github/workflows/Deployv2.yml`),
+      'name: Disabled for Hikaru\n'
+    )
+    await git('merge', '--abort')
+
+    // Case 2: Merging a conflicting non-protected file MUST halt with conflict
+    const mergeUnprotected = await git('merge', '--no-commit', '--no-ff', 'upstream-unprotected-conflict')
+    assert(mergeUnprotected.code !== 0, 'Expected merge conflict on unprotected file to fail closed')
+    const conflicted = (await git('ls-files', '-u')).stdout
+    assert(
+      conflicted.includes('supabase/functions/ping/index.ts'),
+      `Expected ping/index.ts in unmerged conflicts, got: ${conflicted}`
+    )
+    // Even during conflict, protected files still kept Hikaru versions
+    assertEquals(
+      await readTextFile(`${tmpDir}/hikaru/config.json`),
+      '{"projectRef":"zlozrvndksllbijznuho"}\n'
+    )
+  } finally {
+    await removeDir(tmpDir)
+  }
+})
+
+registerTest('Area C: provider-qualified voting isolates identical IDs across AniList/MAL/SIMKL and safely migrates legacy bare keys', async () => {
+  // 1. AniList:123 and MAL:123 and SIMKL:123 vote independently without collision
+  let state = applyProviderVote({
+    rawUserVotes: '{}',
+    upvotes: 0,
+    downvotes: 0,
+    voterProvider: 'anilist',
+    voterUserId: '123',
+    commentClientType: 'anilist',
+    voteType: 'upvote',
+  })
+  assertEquals(state.qualifiedKey, 'anilist:123')
+  assertEquals(state.upvotes, 1)
+  assertEquals(state.downvotes, 0)
+  assertEquals(state.voteScore, 1)
+  assertEquals(state.userVotes, { 'anilist:123': 'upvote' })
+
+  // MAL user 123 (including alias "myanimelist") votes independently
+  state = applyProviderVote({
+    rawUserVotes: state.userVotes,
+    upvotes: state.upvotes,
+    downvotes: state.downvotes,
+    voterProvider: 'myanimelist',
+    voterUserId: '123',
+    commentClientType: 'anilist',
+    voteType: 'upvote',
+  })
+  assertEquals(state.qualifiedKey, 'mal:123')
+  assertEquals(state.upvotes, 2)
+  assertEquals(state.downvotes, 0)
+  assertEquals(state.userVotes, { 'anilist:123': 'upvote', 'mal:123': 'upvote' })
+
+  // SIMKL user 123 downvotes independently
+  state = applyProviderVote({
+    rawUserVotes: state.userVotes,
+    upvotes: state.upvotes,
+    downvotes: state.downvotes,
+    voterProvider: 'simkl',
+    voterUserId: '123',
+    commentClientType: 'anilist',
+    voteType: 'downvote',
+  })
+  assertEquals(state.upvotes, 2)
+  assertEquals(state.downvotes, 1)
+  assertEquals(state.voteScore, 1)
+
+  // MAL user 123 removes vote -> AniList:123 and SIMKL:123 untouched
+  state = applyProviderVote({
+    rawUserVotes: state.userVotes,
+    upvotes: state.upvotes,
+    downvotes: state.downvotes,
+    voterProvider: 'mal',
+    voterUserId: '123',
+    commentClientType: 'anilist',
+    voteType: 'remove',
+  })
+  assertEquals(state.nextVote, null)
+  assertEquals(state.upvotes, 1)
+  assertEquals(state.downvotes, 1)
+  assertEquals(state.voteScore, 0)
+  assertEquals(state.userVotes, { 'anilist:123': 'upvote', 'simkl:123': 'downvote' })
+
+  // Removing again is a safe no-op (never decrements below 0)
+  state = applyProviderVote({
+    rawUserVotes: state.userVotes,
+    upvotes: state.upvotes,
+    downvotes: state.downvotes,
+    voterProvider: 'mal',
+    voterUserId: '123',
+    commentClientType: 'anilist',
+    voteType: 'remove',
+  })
+  assertEquals(state.upvotes, 1)
+  assertEquals(state.downvotes, 1)
+
+  // 2. Legacy bare-key anti-hijacking & safe same-provider migration
+  const legacyRaw = JSON.stringify({ '123': 'upvote' })
+
+  // MAL user 123 CANNOT hijack or remove an AniList comment's legacy bare key "123"
+  const malAttempt = applyProviderVote({
+    rawUserVotes: legacyRaw,
+    upvotes: 1,
+    downvotes: 0,
+    voterProvider: 'mal',
+    voterUserId: '123',
+    commentClientType: 'anilist',
+    voteType: 'remove',
+  })
+  assertEquals(malAttempt.migratedLegacyKey, false)
+  assertEquals(malAttempt.currentVote, null)
+  assertEquals(malAttempt.upvotes, 1)
+  assertEquals(malAttempt.userVotes, { '123': 'upvote' })
+
+  // AniList user 123 switching legacy bare upvote -> downvote migrates cleanly to "anilist:123"
+  const anilistMigrate = applyProviderVote({
+    rawUserVotes: legacyRaw,
+    upvotes: 1,
+    downvotes: 0,
+    voterProvider: 'anilist',
+    voterUserId: '123',
+    commentClientType: 'anilist',
+    voteType: 'downvote',
+  })
+  assertEquals(anilistMigrate.migratedLegacyKey, true)
+  assertEquals(anilistMigrate.currentVote, 'upvote')
+  assertEquals(anilistMigrate.nextVote, 'downvote')
+  assertEquals(anilistMigrate.upvotes, 0)
+  assertEquals(anilistMigrate.downvotes, 1)
+  assertEquals(anilistMigrate.voteScore, -1)
+  assertEquals(anilistMigrate.userVotes, { 'anilist:123': 'downvote' })
+
+  // Malformed JSON never throws
+  assertEquals(parseUserVotesMap('{bad json'), {})
+
+  // Source wiring invariants in votes/comments/reports
+  const votesSrc = await readRepoFile('supabase/functions/votes/index.ts')
+  const commentsSrc = await readRepoFile('supabase/functions/comments/index.ts')
+  const reportsSrc = await readRepoFile('supabase/functions/reports/index.ts')
+  assert(votesSrc.includes('applyProviderVote('), 'votes/index.ts must delegate to applyProviderVote')
+  assert(votesSrc.includes('vote:min:${qualifiedVoterKey}'), 'votes rate limit must be provider-qualified')
+  assert(votesSrc.includes('isSameProviderIdentity(comment.client_type, comment.user_id, verifiedUser.provider, user_id)'), 'votes self-vote FCM check must be provider-aware')
+  assert(commentsSrc.includes('edit:hr:${effectiveClientType}:${user_id}'), 'comments edit rate limit must be provider-qualified')
+  assert(reportsSrc.includes('report:min:${reporterScope}'), 'reports rate limit must be provider-qualified')
+})
+
+registerTest('Area E: database owner protection triggers serialize concurrent mutations with advisory locks and FOR UPDATE', async () => {
+  const sql053 = await readRepoFile('supabase/migrations/053_hikaru_rls_and_security_hardening.sql')
+
+  // Verify trigger serialization in SQL
+  const lockMatches = sql053.match(/PERFORM pg_advisory_xact_lock\(hashtext\('hikaru_protect_dashboard_owners'\)\);/g) || []
+  assertEquals(lockMatches.length, 2, 'protect_last_dashboard_owner must acquire pg_advisory_xact_lock in both DELETE and UPDATE branches')
+  const forUpdateMatches = sql053.match(/FOR UPDATE\s*\)\s*AS remaining_active_owners;/g) || []
+  assertEquals(forUpdateMatches.length, 2, 'protect_last_dashboard_owner must lock remaining active owner rows with FOR UPDATE in both branches')
+  assert(sql053.includes("PERFORM pg_advisory_xact_lock(hashtext('hikaru_protect_global_owner_config'));"))
+  assert(sql053.includes("PERFORM pg_advisory_xact_lock(hashtext('hikaru_protect_global_owner_user'));"))
+  assert(sql053.includes("LOWER(TRIM(COALESCE(OLD.commentum_client_type, ''))) = 'anilist'"))
+
+  // Behavioral simulation of concurrent deactivation of two active owners with serialized lock
+  const activeOwners = new Set<number>([1, 2])
+  let lockChain = Promise.resolve()
+  const serializedDeactivateOwner = (id: number): Promise<boolean> => {
+    const run = async (): Promise<boolean> => {
+      const remaining = [...activeOwners].filter((oid) => oid !== id).length
+      // Yield inside critical section to prove lock serialization holds across awaits
+      await new Promise((r) => setTimeout(r, 5))
+      if (remaining === 0) {
+        throw new Error('Cannot demote or deactivate the last active global owner account')
+      }
+      activeOwners.delete(id)
+      return true
+    }
+    const next = lockChain.then(run, run)
+    lockChain = next.then(() => undefined, () => undefined)
+    return next
+  }
+
+  const results = await Promise.allSettled([
+    serializedDeactivateOwner(1),
+    serializedDeactivateOwner(2),
+  ])
+  const fulfilled = results.filter((r) => r.status === 'fulfilled')
+  const rejected = results.filter((r) => r.status === 'rejected')
+  assertEquals(fulfilled.length, 1, 'Exactly one concurrent owner deactivation may succeed')
+  assertEquals(rejected.length, 1, 'Second concurrent owner deactivation must fail closed')
+  assertEquals(activeOwners.size, 1, 'At least one active owner must always remain')
+})
+
+registerTest('Area F & G: strict Supabase project/Storage isolation, disabled upstream auto-deploy workflows, and Edge Function hardening', async () => {
+  // 1. Verify legacy upstream workflows are neutralized (no push/schedule triggers, if: false)
+  for (const wf of [
+    '.github/workflows/Deployv2.yml',
+    '.github/workflows/selfhosted.yml',
+    '.github/workflows/Migrate.yml',
+    '.github/workflows/Secrets.yml',
+    '.github/workflows/sync-mappings.yml',
+  ]) {
+    const txt = await readRepoFile(wf)
+    assert(!/^\s*push\s*:/m.test(txt), `${wf} must not trigger on push`)
+    assert(!/^\s*schedule\s*:/m.test(txt), `${wf} must not trigger on schedule`)
+    assert(txt.includes('if: false'), `${wf} must disable execution with if: false`)
+  }
+
+  // 2. Verify zero Supabase Storage bucket creation/sharing code exists in config & migrations
+  const cfgJson = JSON.parse(await readRepoFile('hikaru/config.json'))
+  assertEquals(cfgJson.supabase.projectRef, 'zlozrvndksllbijznuho')
+  assertEquals(cfgJson.supabase.isolation.createsOrConfiguresStorageBuckets, false)
+  assertEquals(cfgJson.supabase.isolation.sharedStorageBucketsWithOtherProjects, false)
+
+  // 3. Verify PostgREST filter sanitization & error-leak hardening in Edge Functions
+  const searchSrc = await readRepoFile('supabase/functions/discord/handlers/search.ts')
+  assert(searchSrc.includes("replace(/[,()\"'\\r\\n]/g, '')"), 'discord/handlers/search.ts must strip PostgREST .or() metacharacters')
+
+  const notifSrc = await readRepoFile('supabase/functions/notifications/index.ts')
+  assert(!notifSrc.includes('.or(`client_type.eq.${client_type}'), 'notifications/index.ts must use parameterized .in() instead of raw .or() interpolation')
+
+  const danSrc = await readRepoFile('supabase/functions/dantotsu-sync/index.ts')
+  assert(!danSrc.includes('error: findErr.message'), 'dantotsu-sync/index.ts must not return raw findErr.message')
+
+  const healthSrc = await readRepoFile('supabase/functions/health/index.ts')
+  assert(!healthSrc.includes('err.message'), 'health/index.ts must not echo raw err.message')
+
+  const discSrc = await readRepoFile('supabase/functions/discord/index.ts')
+  assert(!discSrc.includes('details: error.message'), 'discord/index.ts must not echo raw error.message')
+
+  const mediaSrc = await readRepoFile('supabase/functions/media/index.ts')
+  assert(mediaSrc.includes("'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type'"), 'media/index.ts CORS must include authorization, x-client-info, apikey')
 })

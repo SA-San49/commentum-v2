@@ -3,7 +3,7 @@
 **Target Supabase Project:** `hikaru-commentum` (`zlozrvndksllbijznuho`)  
 **Project URL:** `https://zlozrvndksllbijznuho.supabase.co`  
 **Audit Branch:** `hikaru/deployment-hardening` (PR #1 → `main`)  
-**Readiness Status:** `NEEDS REVIEW` (all repository security/ownership/CI fixes completed and verified locally; remote Supabase migration state, live `deno check`/`deno test` in GitHub Actions CI, and GitHub Actions Secrets still require verification before production deployment)
+**Readiness Status:** `READY FOR HUMAN REVIEW` (all repository security, migration safety, concurrency, voting identity, upstream-sync, workflow isolation, and live Deno CI checks completed; remote Supabase migration state and GitHub Actions Secrets still require operator verification before production deployment)
 
 ---
 
@@ -33,7 +33,7 @@ owner (Global Owner) > super_admin / app_owner > admin > moderator > user
 - **Global Owner Protection (Defense in Depth):**
   - Application & SQL layer (`shared/auth.ts`, `shared/configCache.ts`, SQL `get_user_role`): all owner and role resolution is strictly provider-aware (`provider:user_id`), binding protected global ownership exclusively to `anilist:7681631` (never bare numeric IDs across AniList/MAL/SIMKL). `canModerate()` blocks ordinary moderation against global `owner` from ALL roles, and `resolveEffectiveTargetRole(supabase, provider, userId, rowRole)` always enforces provider-scoped checks.
   - Dashboard & API layer (`announcements/router.ts`, `users/index.ts`, `discord/handlers/management.ts`): Prevents demoting, deactivating, unlinking, or deleting the last active global `owner`; immediately revokes active sessions on deactivation, demotion, password reset, or deletion; records privileged changes in `public.ownership_audit_log`.
-  - Database layer (`053_hikaru_rls_and_security_hardening.sql`): Triggers `trg_protect_last_dashboard_owner`, `trg_protect_global_owner_config`, and `trg_protect_global_owner_user` enforce last-owner and protected-owner invariants at PostgreSQL level.
+  - Database layer (`053_hikaru_rls_and_security_hardening.sql`): Triggers `trg_protect_last_dashboard_owner`, `trg_protect_global_owner_config`, and `trg_protect_global_owner_user` enforce last-owner and protected-owner invariants at PostgreSQL level, serialized across concurrent `READ COMMITTED` transactions using `pg_advisory_xact_lock(...)` and `FOR UPDATE` row locking.
 
 ### Authenticated Owner Recovery Runbook
 If the dashboard owner password is lost or the owner account is accidentally locked out, **no silent ownership transfer is allowed**. Recovery requires **two independent proofs**:
@@ -71,12 +71,17 @@ Four upstream duplicate version prefixes were resolved by renaming the 8 collidi
 - `033_sync_user_role_to_comments.sql` → `0330_sync_user_role_to_comments.sql`
 - `033_decorations_enabled_flag.sql` → `0331_decorations_enabled_flag.sql`
 - `035_customizations_catalog.sql` → `0350_customizations_catalog.sql` *(added `DROP POLICY IF EXISTS` before both `CREATE POLICY` statements for safe idempotency)*
-- `035_seed_customizations.sql` → `0351_seed_customizations.sql`
+- `035_seed_customizations.sql` → `0351_seed_customizations.sql` *(removed unconditional `DELETE FROM public.customizations_catalog WHERE type = 'frame';` so re-running cannot wipe custom frames; seed inserts remain idempotent via `ON CONFLICT (id) DO UPDATE`)*
 
 ### Remote Migration State Warning (Unverified)
 Because Supabase credentials (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_REFV2`, `SUPABASE_DB_PASSWORD`) are not configured in this environment, **remote `supabase_migrations.schema_migrations` on `zlozrvndksllbijznuho` has NOT been inspected**.
 - **If `hikaru-commentum` is a fresh database:** All migrations (`001` through `053`) apply cleanly in order.
-- **If any old `025`/`031`/`033`/`035` versions were already applied remotely:** Supabase CLI will see `0250`/`0251`/`0310`/`0311`/`0330`/`0331`/`0350`/`0351` as new versions. All 8 renamed files have been verified idempotent (including `0350`'s `DROP POLICY IF EXISTS` fix), **however you MUST run `supabase migration list` and `hikaru-deploy.yml` with `dry_run_migrations: true` FIRST** and inspect the plan before ever setting `run_migrations: true`.
+- **If any old `025`/`031`/`033`/`035` versions were already applied remotely:** Supabase CLI will see `0250`/`0251`/`0310`/`0311`/`0330`/`0331`/`0350`/`0351` as new versions. All 8 renamed files have been audited and made non-destructively idempotent (including `0350`'s `DROP POLICY IF EXISTS` fix and removing `0351`'s unconditional `DELETE FROM public.customizations_catalog WHERE type = 'frame'`).
+- **Safe Migration-History Strategy (Required Before `run_migrations: true`):**
+  1. Inspect remote `supabase_migrations.schema_migrations` via `supabase migration list --linked`.
+  2. If legacy `025`, `031`, `033`, or `035` versions are already recorded on `zlozrvndksllbijznuho` and their schema objects are already present, reconcile history explicitly with `supabase migration repair --status applied <version>` (for the corresponding renamed versions) rather than blindly re-executing historical seed/DDL scripts.
+  3. Run `hikaru-deploy.yml` with `dry_run_migrations: true` first. **Note:** `supabase db push --dry-run` only previews pending migration filenames/SQL execution — it does **not** prove data safety against an already-populated database.
+  4. Never claim remote migration compatibility without verifying the live `schema_migrations` table first.
 
 ### Destructive / Maintenance Operations in Upstream Migrations
 - `021_normalize_user_status.sql`: drops legacy views/columns (`user_banned`, `user_muted_until`, `user_shadow_banned`, `user_warnings` on `comments`) after normalizing to `commentum_users`.
@@ -148,3 +153,15 @@ Because Supabase credentials (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_REFV2`,
 | `SIMKL_CLIENT_ID` | Supabase Edge Function Secret (Optional) | Required only if SIMKL OAuth login/mapping is enabled |
 | `DISCORD_PUBLIC_KEY`, `DISCORD_BOT_TOKEN`, `DISCORD_DEEP_LINK_REDIRECT_URL` | Supabase Edge Function Secrets (Optional) | Discord bot verification and optional redirect button |
 | `DANTOTSU_SYNC_SECRET`, `BACKUP_TOKEN` | Supabase Edge Function Secrets (Optional) | Protected internal endpoints |
+
+
+---
+
+## Supabase Project & Storage Isolation
+
+- **Target Project Exclusivity:** Every deployment workflow, health check fallback, and Hikaru configuration targets **only** `hikaru-commentum` (`zlozrvndksllbijznuho`, `https://zlozrvndksllbijznuho.supabase.co`).
+- **Independent Databases & Storage Buckets:** Hikaru's main Android app Supabase project and `hikaru-commentum` are completely separate Supabase projects. Each project has its own independent PostgreSQL database and its own independent Supabase Storage buckets.
+- **No Storage Bucket Provisioning or Cross-Project Sharing:** This Commentum v2 repository contains **zero** Supabase Storage bucket creation, upload, or cross-project storage code (the customizations catalog references external CDN URLs).
+- **Upstream Auto-Deploy Prevention:** Upstream workflows (`Deployv2.yml`, `selfhosted.yml`, `sync-mappings.yml`, `Migrate.yml`, `Secrets.yml`) are explicitly disabled (`workflow_dispatch` only, `if: false`) and protected by `.gitattributes` (`merge=ours`) + `git config merge.ours.driver true` in `upstream-sync.yml`.
+- **Provider-Qualified Voting & Rate Limits:** `votes/index.ts` (via `votes/voteLogic.ts`) stores `user_votes` entries and rate limits under canonical `provider:user_id` keys (`anilist:<id>`, `mal:<id>`, `simkl:<id>`) with safe same-provider legacy bare-key migration, preventing cross-provider vote collisions and hijacking.
+- **Edge Function `--no-verify-jwt` Justification:** All 15 Edge Functions are deployed with `--no-verify-jwt` because Commentum v2 authenticates clients via third-party OAuth tokens (AniList, MAL, SIMKL), Discord Ed25519 request signatures (`discord`), dashboard session tokens (`announcements`), or dedicated shared secrets (`backup-table`, `dantotsu-sync`, `announcements` setup/recovery), while public read/health endpoints (`media`, `customizations`, `health`, `ping`, public `points`/`announcements`/`comments` reads) do not require a Supabase Auth JWT.

@@ -91,7 +91,7 @@ async function resolveMedia(db: any) {
 
   if (findErr) {
     console.error('[media] error querying comments:', findErr)
-    return { success: false, error: findErr.message }
+    return { success: false, error: 'Failed to query unresolved comments' }
   }
 
   if (!unknownRows || unknownRows.length === 0) {
