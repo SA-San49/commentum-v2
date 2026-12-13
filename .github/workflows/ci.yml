@@ -31,11 +31,19 @@ jobs:
           set -euo pipefail
           TARGETS=$(find supabase/functions -maxdepth 3 -name "*.ts" | sort)
           COUNT=0
+          FAILED=0
           for f in $TARGETS; do
             echo "Typechecking $f"
-            deno check "$f"
+            if ! deno check "$f"; then
+              echo "::error file=$f::deno check failed for $f"
+              FAILED=$((FAILED + 1))
+            fi
             COUNT=$((COUNT + 1))
           done
+          if [ "$FAILED" -ne 0 ]; then
+            echo "FAILED: $FAILED of $COUNT TypeScript files failed deno check"
+            exit 1
+          fi
           echo "OK: deno check passed across $COUNT TypeScript files (all 15 Edge Functions, shared modules, Discord handlers, and tests)"
 
       - name: Run Automated Security, Ownership & Behavioral Tests (Deno)

@@ -441,7 +441,7 @@ async function sendFcmNotification(payload: FcmNotificationPayload): Promise<voi
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-    const supabase = createClient(supabaseUrl, supabaseServiceKey)
+    const supabase: any = createClient(supabaseUrl, supabaseServiceKey)
 
     // 1. Check if FCM notifications are globally enabled
     const { data: fcmEnabled } = await supabase
@@ -829,7 +829,7 @@ export async function broadcastAnnouncementFcm(
   const announcementId = String(announcement.id)
   const result = { users: 0, sent: 0, failed: 0 }
 
-  const supabase = createClient(
+  const supabase: any = createClient(
     Deno.env.get('SUPABASE_URL')!,
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
   )

@@ -116,7 +116,7 @@ function getSupabaseClient(supabase?: any) {
   const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
   if (url && key) {
     try {
-      return createClient(url, key)
+      return createClient(url, key) as any
     } catch (_) {}
   }
   return null

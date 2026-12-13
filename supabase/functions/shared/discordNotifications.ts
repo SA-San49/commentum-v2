@@ -402,7 +402,7 @@ async function processNotificationInBackground(data: DiscordNotificationData) {
     // Create a temporary Supabase client for background processing
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-    const supabase = createClient(supabaseUrl, supabaseServiceKey)
+    const supabase: any = createClient(supabaseUrl, supabaseServiceKey)
     
     await sendDiscordNotificationInternal(supabase, data)
   } catch (error) {

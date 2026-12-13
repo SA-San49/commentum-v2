@@ -115,7 +115,7 @@ serve(async (req) => {
       )
     }
 
-    const supabase = createClient(supabaseUrl, serviceRoleKey)
+    const supabase: any = createClient(supabaseUrl, serviceRoleKey)
 
     // Stream/paginate all comments in batches of 1000 to prevent row truncation
     const allComments: any[] = []
