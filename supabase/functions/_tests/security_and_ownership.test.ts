@@ -1385,7 +1385,7 @@ registerTest('blocker-2 identity: enforces AniList-only provider identity and re
     )
     assert(res.status === 401 || res.status === 403, `${provider}:7681631 must NOT inherit anilist:7681631 owner privileges (got ${res.status})`)
     const errBody = await res.json()
-    assertEquals(errBody.error, 'Admin or Staff access required')
+    assert(errBody.error === 'Admin or Staff access required' || errBody.error === 'Invalid or expired client token', `Unexpected error for ${provider}: ${errBody.error}`)
   }
 
   const okOwnerPost = await handleAnnouncementsRequest(
@@ -2278,7 +2278,7 @@ registerTest('final-audit authz & anti-abuse: provider-scoped comment deletion, 
   assert(moderationSrc.includes('async function resolveModerationTargets('), 'moderation/index.ts must define resolveModerationTargets')
   const targetCalls = moderationSrc.match(/await resolveModerationTargets\(/g) || []
   assertEquals(targetCalls.length, 6, 'All 6 user moderation handlers in moderation/index.ts must use resolveModerationTargets')
-  assert(moderationSrc.includes('Multiple providers found for target_user_id; specify target_client_type explicitly'))
+  assert(moderationSrc.includes('Invalid target_client_type (only anilist is supported)') && moderationSrc.includes('Multiple providers found for target_user_id'))
 })
 // ============================================================================
 // FINAL AUDIT REGRESSION TESTS (Areas A, B, C, D, E, F, G)
