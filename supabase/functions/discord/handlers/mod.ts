@@ -127,7 +127,410 @@ async function handleModalSubmit(supabase: any, interaction: any): Promise<Respo
           reason,
         })
 
-        return new Response(JSON.stringify({ type: 6 }), {
+
+        return createDiscordResponse(`✅ Comment \`${commentId}\` deleted! Reason: ${reason}`)
+      }
+
+      case 'modal_warn': {
+        // modal_warn:userId
+        const targetUserId = id1
+        const { data: targetUsers } = await supabase
+          .from('commentum_users')
+          .select('commentum_client_type, commentum_user_role, commentum_user_warnings')
+          .eq('commentum_user_id', targetUserId)
+        for (const u of targetUsers || []) {
+          const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, u.commentum_client_type, targetUserId, u.commentum_user_role)
+          if (!canModerate(userRole, effectiveTargetRole)) {
+            return createDiscordResponse('❌ Cannot warn a user with equal or higher role.', true)
+          }
+        }
+
+        if (!targetUsers || targetUsers.length === 0) {
+          return createDiscordResponse('❌ User not found.', true)
+        }
+
+        // Warn user across all platforms
+        for (const u of targetUsers) {
+          await supabase.rpc('add_user_warning', {
+            p_client_type: u.commentum_client_type,
+            p_user_id: targetUserId,
+            p_warning_reason: reason,
+            p_warned_by: userId
+          })
+          // FCM: Notify warned user
+          queueFcmNotification({
+            type: 'user_warned',
+            targetUserId: targetUserId,
+            targetClientType: u.commentum_client_type,
+            moderator: { id: userId, username: username },
+            reason: reason,
+            duration: 'Not specified',
+          })
+        }
+
+        // Discord: Notify mod channel about warning
+        queueDiscordNotification({
+          type: 'user_warned',
+          user: {
+            id: targetUserId,
+          },
+          moderator: { id: userId, username: username },
+          reason,
+        })
+
+        const newWarningCount = (targetUsers[0]?.commentum_user_warnings || 0) + 1
+        return createDiscordResponse(`⚠️ User \`${targetUserId}\` warned! (Total: ${newWarningCount} warnings)\nReason: ${reason}`)
+      }
+
+      case 'modal_mute': {
+        // modal_mute:userId
+        const targetUserId = id1
+        const muteUntil = new Date(Date.now() + 24 * 60 * 60 * 1000) // 24 hours
+
+        // Mute user across all matched platforms (provider-aware role check per row)
+        const { data: targetUsers } = await supabase
+          .from('commentum_users')
+          .select('commentum_client_type, commentum_user_role')
+          .eq('commentum_user_id', targetUserId)
+        for (const u of targetUsers || []) {
+          const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, u.commentum_client_type, targetUserId, u.commentum_user_role)
+          if (!canModerate(userRole, effectiveTargetRole)) {
+            return createDiscordResponse('❌ Cannot mute a user with equal or higher role.', true)
+          }
+        }
+
+        for (const u of targetUsers || []) {
+          await supabase.rpc('mute_commentum_user', {
+            p_client_type: u.commentum_client_type,
+            p_user_id: targetUserId,
+            p_mute_duration_hours: 24,
+            p_mute_reason: reason,
+            p_muted_by: userId
+          })
+          // FCM: Notify muted user
+          queueFcmNotification({
+            type: 'user_muted',
+            targetUserId: targetUserId,
+            targetClientType: u.commentum_client_type,
+            moderator: { id: userId, username: username },
+            reason: reason,
+            duration: '24 hours',
+          })
+        }
+
+        // Discord: Notify mod channel about mute
+        queueDiscordNotification({
+          type: 'user_muted',
+          user: {
+            id: targetUserId,
+          },
+          moderator: { id: userId, username: username },
+          reason,
+          metadata: {
+            duration: '24 hours'
+          }
+        })
+
+        return createDiscordResponse(`🔇 User \`${targetUserId}\` muted for 24 hours until ${muteUntil.toLocaleString()}!\nReason: ${reason}`)
+      }
+
+      case 'modal_ban': {
+        // modal_ban:userId
+        if (!['admin', 'super_admin', 'app_owner', 'owner'].includes(userRole)) {
+          return createDiscordResponse('❌ Only administrators can ban users.', true)
+        }
+        const targetUserId = id1
+
+        // Ban user across all matched platforms (provider-aware role check per row)
+        const { data: targetUsers } = await supabase
+          .from('commentum_users')
+          .select('commentum_client_type, commentum_user_role')
+          .eq('commentum_user_id', targetUserId)
+        for (const u of targetUsers || []) {
+          const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, u.commentum_client_type, targetUserId, u.commentum_user_role)
+          if (!canModerate(userRole, effectiveTargetRole)) {
+            return createDiscordResponse('❌ Cannot ban a user with equal or higher role.', true)
+          }
+        }
+
+        for (const u of targetUsers || []) {
+          await supabase.rpc('ban_commentum_user', {
+            p_client_type: u.commentum_client_type,
+            p_user_id: targetUserId,
+            p_ban_reason: reason,
+            p_banned_by: userId,
+            p_shadow_ban: false
+          })
+          // FCM: Notify banned user
+          queueFcmNotification({
+            type: 'user_banned',
+            targetUserId: targetUserId,
+            targetClientType: u.commentum_client_type,
+            moderator: { id: userId, username: username },
+            reason: reason,
+            duration: 'Permanent',
+          })
+        }
+
+        // Discord: Notify mod channel about ban
+        queueDiscordNotification({
+          type: 'user_banned',
+          user: {
+            id: targetUserId,
+          },
+          moderator: { id: userId, username: username },
+          reason,
+          metadata: {
+            duration: 'Permanent'
+          }
+        })
+
+        return createDiscordResponse(`🔨 User \`${targetUserId}\` banned!\nReason: ${reason}`)
+      }
+
+      case 'modal_del_warn': {
+        // modal_del_warn:commentId:userId
+        const commentId = id1
+        const targetUserId = id2
+
+        // Fetch comment & user rows first so authority checks are strictly provider-aware
+        const { data: comment } = await supabase
+          .from('comments')
+          .select('id, user_id, user_role, username, client_type, content, media_id, media_type, media_title')
+          .eq('id', commentId)
+          .single()
+        if (comment) {
+          const commentAuthorRole = await resolveEffectiveTargetRole(supabase, comment.client_type, comment.user_id, comment.user_role)
+          if (!canModerate(userRole, commentAuthorRole)) {
+            return createDiscordResponse('❌ Cannot moderate a user with equal or higher role.', true)
+          }
+        }
+        const { data: targetUsersPrecheck } = await supabase
+          .from('commentum_users')
+          .select('commentum_client_type, commentum_user_role')
+          .eq('commentum_user_id', targetUserId)
+        for (const u of targetUsersPrecheck || []) {
+          const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, u.commentum_client_type, targetUserId, u.commentum_user_role)
+          if (!canModerate(userRole, effectiveTargetRole)) {
+            return createDiscordResponse('❌ Cannot moderate a user with equal or higher role.', true)
+          }
+        }
+        await supabase
+          .from('comments')
+          .update({ deleted: true, deleted_at: new Date().toISOString(), deleted_by: userId })
+          .eq('id', commentId)
+
+        // FCM: Notify comment author about deletion
+        if (comment && comment.user_id !== targetUserId) {
+          queueFcmNotification({
+            type: 'comment_deleted',
+            targetUserId: comment.user_id,
+            targetClientType: comment.client_type || 'anilist',
+            moderator: { id: userId, username: username },
+            reason: reason,
+          })
+        }
+
+        // Warn user
+        const { data: targetUsers } = await supabase
+          .from('commentum_users')
+          .select('commentum_client_type')
+          .eq('commentum_user_id', targetUserId)
+        for (const u of targetUsers || []) {
+          await supabase.rpc('add_user_warning', {
+            p_client_type: u.commentum_client_type,
+            p_user_id: targetUserId,
+            p_warning_reason: reason,
+            p_warned_by: userId
+          })
+          // FCM: Notify warned user
+          queueFcmNotification({
+            type: 'user_warned',
+            targetUserId: targetUserId,
+            targetClientType: u.commentum_client_type,
+            moderator: { id: userId, username: username },
+            reason: reason,
+            duration: 'Not specified',
+          })
+        }
+
+        // Discord: Notify mod channel about delete+warn
+        queueDiscordNotification({
+          type: 'comment_deleted',
+          comment: {
+            id: commentId,
+            user_id: comment?.user_id || targetUserId,
+            username: comment?.username,
+            content: comment?.content,
+            client_type: comment?.client_type,
+            media_id: comment?.media_id,
+            media_type: comment?.media_type,
+            media_title: comment?.media_title,
+          },
+          moderator: { id: userId, username: username },
+          reason,
+        })
+        queueDiscordNotification({
+          type: 'user_warned',
+          user: {
+            id: targetUserId,
+          },
+          moderator: { id: userId, username: username },
+          reason,
+        })
+
+        return createDiscordResponse(`🗑️⚠️ Comment deleted and user \`${targetUserId}\` warned!\nReason: ${reason}`)
+      }
+
+      case 'modal_del_ban': {
+        // modal_del_ban:commentId:userId
+        if (!['admin', 'super_admin', 'app_owner', 'owner'].includes(userRole)) {
+          return createDiscordResponse('❌ Only administrators can ban users.', true)
+        }
+        const commentId = id1
+        const targetUserId = id2
+
+        // Fetch comment & user rows first so authority checks are strictly provider-aware
+        const { data: comment } = await supabase
+          .from('comments')
+          .select('id, user_id, user_role, username, client_type, content, media_id, media_type, media_title')
+          .eq('id', commentId)
+          .single()
+        if (comment) {
+          const commentAuthorRole = await resolveEffectiveTargetRole(supabase, comment.client_type, comment.user_id, comment.user_role)
+          if (!canModerate(userRole, commentAuthorRole)) {
+            return createDiscordResponse('❌ Cannot ban a user with equal or higher role.', true)
+          }
+        }
+        const { data: targetUsersBanPrecheck } = await supabase
+          .from('commentum_users')
+          .select('commentum_client_type, commentum_user_role')
+          .eq('commentum_user_id', targetUserId)
+        for (const u of targetUsersBanPrecheck || []) {
+          const effectiveTargetRole = await resolveEffectiveTargetRole(supabase, u.commentum_client_type, targetUserId, u.commentum_user_role)
+          if (!canModerate(userRole, effectiveTargetRole)) {
+            return createDiscordResponse('❌ Cannot ban a user with equal or higher role.', true)
+          }
+        }
+        await supabase
+          .from('comments')
+          .update({ deleted: true, deleted_at: new Date().toISOString(), deleted_by: userId })
+          .eq('id', commentId)
+
+        // FCM: Notify comment author about deletion
+        if (comment && comment.user_id !== targetUserId) {
+          queueFcmNotification({
+            type: 'comment_deleted',
+            targetUserId: comment.user_id,
+            targetClientType: comment.client_type || 'anilist',
+            moderator: { id: userId, username: username },
+            reason: reason,
+          })
+        }
+
+        // Ban user
+        const { data: targetUsers } = await supabase
+          .from('commentum_users')
+          .select('commentum_client_type')
+          .eq('commentum_user_id', targetUserId)
+        for (const u of targetUsers || []) {
+          await supabase.rpc('ban_commentum_user', {
+            p_client_type: u.commentum_client_type,
+            p_user_id: targetUserId,
+            p_ban_reason: reason,
+            p_banned_by: userId,
+            p_shadow_ban: false
+          })
+          // FCM: Notify banned user
+          queueFcmNotification({
+            type: 'user_banned',
+            targetUserId: targetUserId,
+            targetClientType: u.commentum_client_type,
+            moderator: { id: userId, username: username },
+            reason: reason,
+            duration: 'Permanent',
+          })
+        }
+
+        // Discord: Notify mod channel about delete+ban
+        queueDiscordNotification({
+          type: 'comment_deleted',
+          comment: {
+            id: commentId,
+            user_id: comment?.user_id || targetUserId,
+            username: comment?.username,
+            content: comment?.content,
+            client_type: comment?.client_type,
+            media_id: comment?.media_id,
+            media_type: comment?.media_type,
+            media_title: comment?.media_title,
+          },
+          moderator: { id: userId, username: username },
+          reason,
+        })
+        queueDiscordNotification({
+          type: 'user_banned',
+          user: {
+            id: targetUserId,
+          },
+          moderator: { id: userId, username: username },
+          reason,
+          metadata: {
+            duration: 'Permanent'
+          }
+        })
+
+        return createDiscordResponse(`🗑️🔨 Comment deleted and user \`${targetUserId}\` banned!\nReason: ${reason}`)
+      }
+
+      default:
+        return createDiscordResponse(`❌ Unknown modal action: \`${action}\``, true)
+    }
+  } catch (error: any) {
+    console.error('Modal submission error:', error)
+    return createDiscordResponse(`❌ Error: ${error.message}`, true)
+  }
+}
+
+// Handle button interactions from notification messages
+async function handleButtonInteraction(supabase: any, interaction: any): Promise<Response> {
+  const { data, member, user, message } = interaction
+  const customId = data?.custom_id
+  
+  if (!customId) {
+    return new Response(
+      JSON.stringify({ type: 4, data: { content: '❌ Invalid button interaction', flags: 64 } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
+  }
+  
+  const userId = user?.id || member?.user?.id
+  const username = user?.username || member?.user?.username || 'Unknown'
+  
+  // Get user registration
+  const { data: registration } = await supabase
+    .from('discord_users')
+    .select('*')
+    .eq('discord_user_id', userId)
+    .eq('is_active', true)
+    .single()
+  
+  const userRole = await resolveRole(supabase, userId, registration)
+  
+  // Parse custom_id (format: action:id1:id2)
+  const parts = customId.split(':')
+  const action = parts[0]
+  const id1 = parts[1]
+  const id2 = parts[2]
+  
+  console.log(`Button clicked: ${customId} by ${username} (${userRole})`)
+  
+  try {
+    switch (action) {
+      case 'search_page': {
+        // search_page:targetPage:sessionId
+        if (id1 === 'noop') {
+          return new Response(JSON.stringify({ type: 6 }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' }
           })

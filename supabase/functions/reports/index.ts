@@ -62,7 +62,7 @@ serve(async (req) => {
         }
         const restriction = await getActiveRestriction(supabase, verifiedReporter.provider_user_id, reporterClientType)
         if (restriction) return restrictionResponse(restriction, corsHeaders)
-        return await handleCreateReport(supabase, { comment_id, reporter_info: verifiedReporterInfo, reason, notes, token: anilist_token || authToken })
+        return await handleCreateReport(supabase, { comment_id, reporter_info: verifiedReporterInfo, reason, notes, token: authToken })
       }
       
       case 'resolve': {
