@@ -367,7 +367,7 @@ export async function handlePromoteCommand(supabase: any, moderatorId: string, m
     if (platformOpt) {
       const normOpt = normalizeProvider(platformOpt)
       if (!normOpt) {
-        return createErrorResponse('Invalid platform. Must be anilist, mal, or simkl.')
+        return createErrorResponse('Invalid platform. Only anilist is supported.')
       }
       targetQuery = targetQuery.in('commentum_client_type', providerDbVariants(normOpt))
     }
@@ -507,7 +507,7 @@ export async function handleDemoteCommand(supabase: any, moderatorId: string, mo
     if (platformOpt) {
       const normOpt = normalizeProvider(platformOpt)
       if (!normOpt) {
-        return createErrorResponse('Invalid platform. Must be anilist, mal, or simkl.')
+        return createErrorResponse('Invalid platform. Only anilist is supported.')
       }
       targetQuery = targetQuery.in('commentum_client_type', providerDbVariants(normOpt))
     }
@@ -723,7 +723,7 @@ export async function handleConfigCommand(supabase: any, moderatorId: string, mo
           for (const entry of parsed) {
             const parsedId = parseProviderIdentity(entry)
             if (!parsedId) {
-              return createErrorResponse(`All entries in "${key}" must be provider-qualified ("anilist:<id>", "mal:<id>", or "simkl:<id>").`)
+              return createErrorResponse(`All entries in "${key}" must be provider-qualified ("anilist:<id>").`)
             }
             normalizedKeys.push(parsedId.key)
           }

@@ -2,7 +2,7 @@
 //
 // State lives in commentum_users, one row per (client_type, user_id). Rows are created
 // on demand by get_or_create_commentum_user() using the client_type string the request
-// sends, so a different spelling ('mal' vs 'myanimelist', 'AniList' vs 'anilist')
+// sends, so a different casing ('AniList' vs 'anilist')
 // silently creates a fresh, unbanned row next to the banned one.
 //
 // The /ban command already treats a user id as one person across every platform, so the

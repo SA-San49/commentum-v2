@@ -1,7 +1,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
 import { verifyAdminAccess, getUserRole, canModerate, canAssignRole, resolveEffectiveTargetRole, getDisplayRole, extractAuthToken, STAFF_ROLES, writeOwnershipAuditLog, normalizeProvider, providerDbVariants, formatProviderIdentity, parseProviderIdentity, isSameProviderIdentity } from '../shared/auth.ts'
-import { verifyClientToken } from '../shared/clientAuth.ts'
+import { verifyClientToken, isClientTypeSupported, normalizeClientType } from '../shared/clientAuth.ts'
 import { getConfig } from '../shared/configCache.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
 
@@ -40,7 +40,13 @@ serve(async (req) => {
     }
 
     // Verify the client token with the provider API
-    const verifiedUser = await verifyClientToken(client_type, access_token)
+    if (!isClientTypeSupported(client_type)) {
+      return new Response(
+        JSON.stringify({ error: 'Unsupported client_type. Only anilist is supported.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    const verifiedUser = await verifyClientToken(normalizeClientType(client_type), access_token)
     if (!verifiedUser) {
       return new Response(
         JSON.stringify({ error: 'Invalid or expired access token' }),
@@ -296,8 +302,6 @@ async function handleGetUserInfo(supabase: any, params: any) {
       nameplate_theme: u.nameplate_theme || null,
       linked_accounts: {
         anilist: u.linked_anilist_id ? { id: u.linked_anilist_id, username: u.linked_anilist_username } : (u.commentum_client_type === 'anilist' ? { id: u.commentum_user_id, username: u.commentum_username } : null),
-        mal: u.linked_mal_id ? { id: u.linked_mal_id, username: u.linked_mal_username } : (['mal', 'myanimelist'].includes(u.commentum_client_type) ? { id: u.commentum_user_id, username: u.commentum_username } : null),
-        simkl: u.linked_simkl_id ? { id: u.linked_simkl_id, username: u.linked_simkl_username } : (u.commentum_client_type === 'simkl' ? { id: u.commentum_user_id, username: u.commentum_username } : null),
       }
     }
   })
@@ -1138,7 +1142,7 @@ async function handleRoleChange(supabase: any, params: any) {
   const normTargetProvider = normalizeProvider(target_client_type)
   if (!normTargetProvider) {
     return new Response(
-      JSON.stringify({ error: 'Valid target_client_type (anilist, mal, or simkl) is required for role changes' }),
+      JSON.stringify({ error: 'Valid target_client_type (anilist) is required for role changes' }),
       { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
@@ -1226,46 +1230,40 @@ async function handleRoleChange(supabase: any, params: any) {
  * Unified user lookup: checks primary credentials first, then linked accounts
  */
 async function findUnifiedUser(supabase: any, clientType: string, userId: string) {
-  const normClient = clientType.toLowerCase() === 'myanimelist' ? 'mal' : clientType.toLowerCase();
+  const normClient = normalizeClientType(clientType);
+  if (!normClient) return null;
 
-  // 1. Direct match on primary credentials (parameterized filters; no raw .or() interpolation)
-  const clientTypesToMatch = Array.from(new Set([clientType.toLowerCase().trim(), normClient]))
   const { data: primary } = await supabase
     .from('commentum_users')
     .select('*')
-    .in('commentum_client_type', clientTypesToMatch)
-    .eq('commentum_user_id', String(userId).trim())
+    .eq('commentum_client_type', normClient)
+    .eq('commentum_user_id', userId)
     .maybeSingle();
 
   if (primary) return primary;
 
-  // 2. Check if this account is linked to another primary record
-  let linkedQuery = supabase.from('commentum_users').select('*');
-  if (normClient === 'anilist') {
-    linkedQuery = linkedQuery.eq('linked_anilist_id', userId);
-  } else if (normClient === 'mal') {
-    linkedQuery = linkedQuery.eq('linked_mal_id', userId);
-  } else if (normClient === 'simkl') {
-    linkedQuery = linkedQuery.eq('linked_simkl_id', userId);
-  } else {
-    return null;
-  }
+  const { data: linked } = await supabase
+    .from('commentum_users')
+    .select('*')
+    .eq('linked_anilist_id', userId)
+    .maybeSingle();
 
-  const { data: linked } = await linkedQuery.maybeSingle();
-  return linked;
+  return linked || null;
 }
 
 function formatLinkedAccounts(user: any) {
   return {
-    anilist: user.linked_anilist_id ? { id: user.linked_anilist_id, username: user.linked_anilist_username } : (user.commentum_client_type === 'anilist' ? { id: user.commentum_user_id, username: user.commentum_username } : null),
-    mal: user.linked_mal_id ? { id: user.linked_mal_id, username: user.linked_mal_username } : (['mal', 'myanimelist'].includes(user.commentum_client_type) ? { id: user.commentum_user_id, username: user.commentum_username } : null),
-    simkl: user.linked_simkl_id ? { id: user.linked_simkl_id, username: user.linked_simkl_username } : (user.commentum_client_type === 'simkl' ? { id: user.commentum_user_id, username: user.commentum_username } : null),
+    anilist: user.linked_anilist_id
+      ? { id: user.linked_anilist_id, username: user.linked_anilist_username }
+      : (user.commentum_client_type === 'anilist'
+          ? { id: user.commentum_user_id, username: user.commentum_username }
+          : null),
   };
 }
 
 async function handleGetProfile(supabase: any, params: any) {
   const { client_type, moderator_id, verifiedUser } = params;
-  const normClient = client_type.toLowerCase() === 'myanimelist' ? 'mal' : client_type.toLowerCase();
+  const normClient = normalizeClientType(client_type) || 'anilist';
 
   let user = await findUnifiedUser(supabase, normClient, moderator_id);
   if (!user) {
@@ -1304,7 +1302,7 @@ async function handleGetProfile(supabase: any, params: any) {
 
 async function handleUpdateCustomizations(supabase: any, params: any) {
   const { client_type, moderator_id, verifiedUser, avatar_decoration, banner_url, banner_theme, nameplate_theme, profile_effect_url } = params;
-  const normClient = client_type.toLowerCase() === 'myanimelist' ? 'mal' : client_type.toLowerCase();
+  const normClient = normalizeClientType(client_type) || 'anilist';
 
   // Global decorations kill-switch: refuse new frames while disabled.
   if (avatar_decoration !== undefined) {
@@ -1380,7 +1378,7 @@ async function handleUnlockCustomization(supabase: any, params: any) {
 
   // Staff (owner, app_owner, super_admin, admin, moderator) bypass points requirement completely
   const isStaff = ['moderator', 'admin', 'super_admin', 'app_owner', 'owner'].includes(moderatorRole);
-  const normClient = client_type.toLowerCase() === 'myanimelist' ? 'mal' : client_type.toLowerCase();
+  const normClient = normalizeClientType(client_type) || 'anilist';
 
   let user = await findUnifiedUser(supabase, normClient, moderator_id);
   if (!user) {
@@ -1492,139 +1490,16 @@ async function handleUnlockCustomization(supabase: any, params: any) {
   });
 }
 
-async function handleLinkAccount(supabase: any, params: any) {
-  const { client_type, moderator_id, verifiedUser, target_client_type, target_access_token } = params;
-  if (!target_client_type || !target_access_token) {
-    return new Response(
-      JSON.stringify({ error: 'target_client_type and target_access_token are required' }),
-      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
-  }
-
-  const normTarget = target_client_type.toLowerCase() === 'myanimelist' ? 'mal' : target_client_type.toLowerCase();
-  const normClient = client_type.toLowerCase() === 'myanimelist' ? 'mal' : client_type.toLowerCase();
-
-  if (normTarget === normClient) {
-    return new Response(
-      JSON.stringify({ error: 'Cannot link the same service type to itself' }),
-      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
-  }
-
-  // Verify the target token with provider
-  const targetVerified = await verifyClientToken(normTarget, target_access_token);
-  if (!targetVerified) {
-    return new Response(
-      JSON.stringify({ error: `Invalid or expired ${target_client_type} access token` }),
-      { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
-  }
-
-  // Find or create primary user
-  let user = await findUnifiedUser(supabase, normClient, moderator_id);
-  if (!user) {
-    const { data: created, error } = await supabase
-      .from('commentum_users')
-      .insert({
-        commentum_client_type: normClient,
-        commentum_user_id: moderator_id,
-        commentum_username: verifiedUser.username,
-        commentum_user_avatar: verifiedUser.avatar_url,
-      })
-      .select()
-      .single();
-    if (error) throw error;
-    user = created;
-  }
-
-  // Set the linked fields
-  const updateFields: Record<string, any> = { updated_at: new Date().toISOString() };
-  if (normTarget === 'anilist') {
-    updateFields.linked_anilist_id = targetVerified.provider_user_id;
-    updateFields.linked_anilist_username = targetVerified.username;
-  } else if (normTarget === 'mal') {
-    updateFields.linked_mal_id = targetVerified.provider_user_id;
-    updateFields.linked_mal_username = targetVerified.username;
-  } else if (normTarget === 'simkl') {
-    updateFields.linked_simkl_id = targetVerified.provider_user_id;
-    updateFields.linked_simkl_username = targetVerified.username;
-  }
-
-  const { data: updated, error } = await supabase
-    .from('commentum_users')
-    .update(updateFields)
-    .eq('id', user.id)
-    .select()
-    .single();
-
-  if (error) throw error;
-
+async function handleLinkAccount(_supabase: any, _params: any) {
   return new Response(
-    JSON.stringify({
-      success: true,
-      message: `Successfully linked ${target_client_type} account (${targetVerified.username})`,
-      linked_accounts: formatLinkedAccounts(updated),
-    }),
-    { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    JSON.stringify({ error: 'Cross-tracker account linking is disabled. Only AniList identity is supported.' }),
+    { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
   );
 }
 
-async function handleUnlinkAccount(supabase: any, params: any) {
-  const { client_type, moderator_id, service_to_unlink } = params;
-  if (!service_to_unlink) {
-    return new Response(
-      JSON.stringify({ error: 'service_to_unlink is required' }),
-      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
-  }
-
-  const normUnlink = service_to_unlink.toLowerCase() === 'myanimelist' ? 'mal' : service_to_unlink.toLowerCase();
-  const normClient = client_type.toLowerCase() === 'myanimelist' ? 'mal' : client_type.toLowerCase();
-
-  const user = await findUnifiedUser(supabase, normClient, moderator_id);
-  if (!user) {
-    return new Response(
-      JSON.stringify({ error: 'User not found' }),
-      { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
-  }
-
-  if (user.commentum_client_type === normUnlink) {
-    return new Response(
-      JSON.stringify({ error: 'Cannot unlink your primary account' }),
-      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
-  }
-
-  const updateFields: Record<string, any> = { updated_at: new Date().toISOString() };
-  if (normUnlink === 'anilist') {
-    updateFields.linked_anilist_id = null;
-    updateFields.linked_anilist_username = null;
-  } else if (normUnlink === 'mal') {
-    updateFields.linked_mal_id = null;
-    updateFields.linked_mal_username = null;
-  } else if (normUnlink === 'simkl') {
-    updateFields.linked_simkl_id = null;
-    updateFields.linked_simkl_username = null;
-  }
-
-  const { data: updated, error } = await supabase
-    .from('commentum_users')
-    .update(updateFields)
-    .eq('id', user.id)
-    .select()
-    .single();
-
-  if (error) throw error;
-
+async function handleUnlinkAccount(_supabase: any, _params: any) {
   return new Response(
-    JSON.stringify({
-      success: true,
-      message: `Successfully unlinked ${service_to_unlink}`,
-      linked_accounts: formatLinkedAccounts(updated),
-    }),
-    { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    JSON.stringify({ error: 'Cross-tracker account unlinking is disabled. Only AniList identity is supported.' }),
+    { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
   );
 }
-
-

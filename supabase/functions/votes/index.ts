@@ -5,15 +5,9 @@ import { queueFcmNotification } from '../shared/fcmNotifications.ts'
 import { getConfigs } from '../shared/configCache.ts'
 import { checkRateLimits, rateLimitedResponse } from '../shared/rateLimit.ts'
 import { getActiveRestriction, restrictionResponse } from '../shared/restrictions.ts'
-import { verifyClientToken } from '../shared/clientAuth.ts'
+import { verifyClientToken, isClientTypeSupported, normalizeClientType } from '../shared/clientAuth.ts'
 import { extractAuthToken, formatProviderIdentity, isSameProviderIdentity } from '../shared/auth.ts'
 import { applyProviderVote } from './voteLogic.ts'
-import {
-  danAuthenticate,
-  getDanModAuth,
-  danVoteComment,
-} from '../shared/dantotsuClient.ts'
-
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -31,7 +25,7 @@ serve(async (req) => {
     )
 
     const reqBody = await req.json()
-    const { comment_id, user_info, vote_type, client_type, token, access_token, anilist_token } = reqBody
+    const { comment_id, user_info, vote_type, client_type } = reqBody
     if (!comment_id || !vote_type) {
       return new Response(
         JSON.stringify({ error: 'comment_id and vote_type are required' }),
@@ -84,7 +78,13 @@ serve(async (req) => {
       )
     }
     const resolvedClientType = client_type || user_info?.client_type || comment.client_type
-    const verifiedUser = await verifyClientToken(resolvedClientType, authToken)
+    if (!isClientTypeSupported(resolvedClientType)) {
+      return new Response(
+        JSON.stringify({ error: 'Unsupported client_type. Only anilist is supported.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    const verifiedUser = await verifyClientToken(normalizeClientType(resolvedClientType), authToken)
     if (!verifiedUser) {
       return new Response(
         JSON.stringify({ error: 'Invalid or expired access token' }),
@@ -260,39 +260,6 @@ serve(async (req) => {
           voteScore: newVoteScore,
         })
       }
-    }
-
-    // Queue Dantotsu 2-way vote sync in background - NON-BLOCKING
-    const danVotePromise = (async () => {
-      try {
-        const { data: mapping } = await supabase
-          .from('dantotsu_id_mappings')
-          .select('dantotsu_comment_id')
-          .eq('commentum_id', comment_id)
-          .maybeSingle()
-
-        if (mapping?.dantotsu_comment_id) {
-          const danToken = anilist_token || token
-          let auth = danToken ? await danAuthenticate(danToken, supabase) : null
-          if (!auth) auth = await getDanModAuth(supabase)
-          if (auth) {
-            const danVoteType = vote_type === 'upvote' ? 1 : vote_type === 'downvote' ? -1 : 0
-            const success = await danVoteComment({
-              authToken: auth.authToken,
-              danCommentId: mapping.dantotsu_comment_id,
-              voteType: danVoteType,
-            })
-            console.log(`[DantotsuSync] Voted on Dantotsu comment ${mapping.dantotsu_comment_id} (${vote_type}): ${success}`)
-          }
-        }
-      } catch (err) {
-        console.error('[DantotsuSync] Error syncing vote to Dantotsu:', err)
-      }
-    })()
-    // @ts-ignore
-    if (typeof EdgeRuntime !== 'undefined' && EdgeRuntime.waitUntil) {
-      // @ts-ignore
-      EdgeRuntime.waitUntil(danVotePromise)
     }
 
     return new Response(

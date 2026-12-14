@@ -25,7 +25,7 @@ import {
   PRIVATE_USER_POINTS_STATS_FIELDS,
   PRIVATE_USER_POINTS_TOP_LEVEL_FIELDS,
 } from '../points/privacy.ts'
-import { normalizeClientType } from '../shared/clientAuth.ts'
+import { normalizeClientType, isClientTypeSupported, getSupportedClientTypes } from '../shared/clientAuth.ts'
 import {
   HIKARU_INITIAL_OWNER,
   HIKARU_ALLOWED_APP_IDS,
@@ -1091,11 +1091,17 @@ registerTest('owner-recovery: enforces two-factor proof (secret + verified owner
 // 4. CLIENT COMPATIBILITY, AUTH HELPERS, SQL & WORKFLOW INVARIANTS
 // =====================================================================
 
-registerTest('client-compat & helpers: normalizeClientType, extractAuthToken, constantTimeEqual, app IDs', () => {
-  assertEquals(normalizeClientType('myanimelist'), 'mal')
-  assertEquals(normalizeClientType('mal'), 'mal')
+registerTest('client-compat & helpers: AniList-only normalizeClientType, extractAuthToken, constantTimeEqual, app IDs', () => {
   assertEquals(normalizeClientType('AniList'), 'anilist')
-  assertEquals(normalizeClientType('SIMKL'), 'simkl')
+  assertEquals(normalizeClientType('anilist'), 'anilist')
+  assertEquals(normalizeClientType('myanimelist'), '')
+  assertEquals(normalizeClientType('mal'), '')
+  assertEquals(normalizeClientType('SIMKL'), '')
+  assertEquals(isClientTypeSupported('anilist'), true)
+  assertEquals(isClientTypeSupported('mal'), false)
+  assertEquals(isClientTypeSupported('myanimelist'), false)
+  assertEquals(isClientTypeSupported('simkl'), false)
+  assertEquals(getSupportedClientTypes(), ['anilist'])
 
   assertEquals(isAllowedAppId('hikaru'), true)
   assertEquals(isAllowedAppId('anymex'), true)
@@ -1297,7 +1303,7 @@ registerTest('blocker-1 SQL grants & views: user_points restricts anon/authentic
 // 6. REGRESSION TESTS — BLOCKER 2: PROVIDER-AWARE OWNER & ROLE RESOLUTION
 // =====================================================================
 
-registerTest('blocker-2 identity: prevents numeric ID collisions across AniList, MAL, and SIMKL', async () => {
+registerTest('blocker-2 identity: enforces AniList-only provider identity and rejects MAL/SIMKL/bare IDs', async () => {
   const sb = createMockSupabase({
     commentum_users: [
       { commentum_client_type: 'anilist', commentum_user_id: '7681631', commentum_user_role: 'owner' },
@@ -1305,12 +1311,13 @@ registerTest('blocker-2 identity: prevents numeric ID collisions across AniList,
       { commentum_client_type: 'simkl', commentum_user_id: '7681631', commentum_user_role: 'user' },
       { commentum_client_type: 'myanimelist', commentum_user_id: '55555', commentum_user_role: 'admin' },
       { commentum_client_type: 'anilist', commentum_user_id: '55555', commentum_user_role: 'user' },
+      { commentum_client_type: 'anilist', commentum_user_id: '44444', commentum_user_role: 'moderator' },
     ],
     config: [
-      // Even if a legacy bare numeric ID '7681631' or '55555' somehow existed in config,
-      // provider-aware resolution MUST ignore bare IDs and only honor provider-qualified entries.
+      // Even if a legacy bare numeric ID or non-AniList entry existed in config,
+      // AniList-only resolution MUST ignore bare IDs and non-AniList entries.
       { key: 'owner_users', value: JSON.stringify(['anilist:7681631', '7681631']) },
-      { key: 'app_owner_users', value: JSON.stringify(['simkl:88888']) },
+      { key: 'app_owner_users', value: JSON.stringify(['simkl:88888', 'anilist:88888']) },
       { key: 'super_admin_users', value: JSON.stringify([]) },
       { key: 'admin_users', value: JSON.stringify(['mal:55555', '55555']) },
       { key: 'moderator_users', value: JSON.stringify(['anilist:44444']) },
@@ -1330,7 +1337,7 @@ registerTest('blocker-2 identity: prevents numeric ID collisions across AniList,
   assertEquals(isProtectedOwnerIdentity('mal:7681631'), false)
   assertEquals(isProtectedOwnerIdentity('7681631'), false)
 
-  // Provider-aware getUserRole
+  // AniList-only getUserRole fails closed to 'user' for unsupported providers
   assertEquals(await getUserRole(sb, 'anilist', '7681631'), 'owner')
   assertEquals(await getUserRole(sb, 'mal', '7681631'), 'user')
   assertEquals(await getUserRole(sb, 'myanimelist', '7681631'), 'user')
@@ -1338,25 +1345,24 @@ registerTest('blocker-2 identity: prevents numeric ID collisions across AniList,
   assertEquals(await getUserRole(sb, '', '7681631'), 'user')
   assertEquals(await getUserRole(sb, 'evil_provider', '7681631'), 'user')
 
-  // myanimelist normalizes cleanly to mal without leaking to anilist or simkl
-  assertEquals(await getUserRole(sb, 'mal', '55555'), 'admin')
-  assertEquals(await getUserRole(sb, 'myanimelist', '55555'), 'admin')
+  // Legacy MAL/Simkl records cannot obtain elevated roles
+  assertEquals(await getUserRole(sb, 'mal', '55555'), 'user')
+  assertEquals(await getUserRole(sb, 'myanimelist', '55555'), 'user')
   assertEquals(await getUserRole(sb, 'anilist', '55555'), 'user')
   assertEquals(await getUserRole(sb, 'simkl', '55555'), 'user')
+  assertEquals(await getUserRole(sb, 'simkl', '88888'), 'user')
+  assertEquals(await getUserRole(sb, 'anilist', '88888'), 'app_owner')
+  assertEquals(await getUserRole(sb, 'anilist', '44444'), 'moderator')
 
-  // simkl:88888 is app_owner ONLY on simkl
-  assertEquals(await getUserRole(sb, 'simkl', '88888'), 'app_owner')
-  assertEquals(await getUserRole(sb, 'anilist', '88888'), 'user')
-  assertEquals(await getUserRole(sb, 'mal', '88888'), 'user')
-
-  // configCache helpers are strictly provider-aware
+  // configCache helpers are strictly AniList-only and provider-qualified
   assertEquals(await isUserInRole(sb, 'anilist', '7681631', 'owner_users'), true)
   assertEquals(await isUserInRole(sb, 'mal', '7681631', 'owner_users'), false)
-  assertEquals(await getUserRoleFromConfig(sb, 'mal', '55555'), 'admin')
+  assertEquals(await getUserRoleFromConfig(sb, 'mal', '55555'), 'user')
   assertEquals(await getUserRoleFromConfig(sb, 'anilist', '55555'), 'user')
+  assertEquals(await getUserRoleFromConfig(sb, 'anilist', '44444'), 'moderator')
 
   // resolveEffectiveTargetRole protects anilist:7681631 even with stale rowRole='user',
-  // while mal:7681631 remains 'user' and CAN be moderated by staff
+  // while non-AniList providers fail closed to 'user'
   assertEquals(await resolveEffectiveTargetRole(sb, 'anilist', '7681631', 'user'), 'owner')
   assertEquals(canModerate('super_admin', await resolveEffectiveTargetRole(sb, 'anilist', '7681631', 'user')), false)
   assertEquals(await resolveEffectiveTargetRole(sb, 'mal', '7681631', 'user'), 'user')
@@ -1396,21 +1402,30 @@ registerTest('blocker-2 identity: prevents numeric ID collisions across AniList,
   )
   assertEquals(okOwnerPost.status, 201)
 
-  // syncCommentumRole updates ONLY the target provider and writes provider-qualified config entries
-  await syncCommentumRole(sb, 'moderator', 'mal', '99900')
+  // syncCommentumRole updates ONLY supported AniList provider and writes provider-qualified config entries
+  await syncCommentumRole(sb, 'moderator', 'anilist', '99900')
+  await syncCommentumRole(sb, 'moderator', 'mal', '99901')
   const modCfgRow = sb.tables.config.find((c: any) => c.key === 'moderator_users')
   const modCfg = JSON.parse(modCfgRow?.value || '[]')
-  assert(modCfg.includes('mal:99900'), 'syncCommentumRole must store provider-qualified mal:99900')
+  assert(modCfg.includes('anilist:99900'), 'syncCommentumRole must store provider-qualified anilist:99900')
+  assert(!modCfg.includes('mal:99901'), 'syncCommentumRole must ignore unsupported mal provider')
   assert(!modCfg.includes('99900'), 'syncCommentumRole must never store bare numeric ID')
 
-  // Helper sanity checks
-  assertEquals(normalizeProvider('MyAnimeList'), 'mal')
+  // Helper sanity checks (AniList-only)
+  assertEquals(normalizeProvider('AniList'), 'anilist')
+  assertEquals(normalizeProvider('MyAnimeList'), '')
+  assertEquals(normalizeProvider('mal'), '')
+  assertEquals(normalizeProvider('simkl'), '')
   assertEquals(normalizeProvider('unknown'), '')
-  assertEquals(formatProviderIdentity('mal', '123'), 'mal:123')
+  assertEquals(formatProviderIdentity('anilist', '123'), 'anilist:123')
+  assertEquals(formatProviderIdentity('mal', '123'), null)
+  assertEquals(formatProviderIdentity('simkl', '123'), null)
   assertEquals(formatProviderIdentity('unknown', '123'), null)
   assertEquals(parseProviderIdentity('7681631'), null)
+  assertEquals(parseProviderIdentity('mal:7681631'), null)
   assertEquals(parseProviderIdentity('anilist:7681631')?.key, 'anilist:7681631')
-  assertEquals(isSameProviderIdentity('mal', '55', 'myanimelist', '55'), true)
+  assertEquals(isSameProviderIdentity('anilist', '55', 'AniList', '55'), true)
+  assertEquals(isSameProviderIdentity('mal', '55', 'myanimelist', '55'), false)
   assertEquals(isSameProviderIdentity('mal', '55', 'anilist', '55'), false)
 })
 
@@ -1511,7 +1526,7 @@ registerTest('blocker-3 setup: fails closed when DASHBOARD_SETUP_SECRET is unset
       }),
       deps
     )
-    assertEquals(wrongProv.status, 403, `Setup must reject ${provider}:7681631`)
+    assert(wrongProv.status === 401 || wrongProv.status === 403, `Setup must reject ${provider}:7681631 (got ${wrongProv.status})`)
   }
 
   // 6. Dedicated setup secret + non-owner AniList user (anilist:11111) -> 403
@@ -1665,7 +1680,7 @@ registerTest('blocker-3 recovery: fails closed when OWNER_RECOVERY_SECRET is uns
       }),
       deps
     )
-    assertEquals(wrongProvRec.status, 403, `Owner recovery must reject ${provider}:7681631`)
+    assert(wrongProvRec.status === 401 || wrongProvRec.status === 403, `Owner recovery must reject ${provider}:7681631 (got ${wrongProvRec.status})`)
   }
 
   // 5. Dedicated OWNER_RECOVERY_SECRET + verified anilist:7681631 + spoofed linked_user_id -> 403
@@ -1868,7 +1883,7 @@ registerTest('final-audit blocker: verifyAdmin strictly rejects SUPABASE_SERVICE
         username: 'mod_alpha',
         password: 'ModPassword#2026',
         role: 'moderator',
-        linked_client_type: 'mal',
+        linked_client_type: 'anilist',
         linked_user_id: '5555',
       }),
     }),
@@ -2058,11 +2073,11 @@ registerTest('final-audit scoping: ANNOUNCEMENT_API_KEY and ADMIN_SECRET work fo
   assertEquals(badJsonRes.status, 400)
 })
 
-registerTest('final-audit staff-lifecycle & session-hygiene: /auth/me omits token and reassigning linked staff revokes old Commentum role', async () => {
+registerTest('final-audit staff-lifecycle & session-hygiene: /auth/me omits token, rejects non-AniList staff links, and revokes old Commentum role on reassignment', async () => {
   const sb = createMockSupabase({
     commentum_users: [
-      { id: 101, commentum_client_type: 'mal', commentum_user_id: '4242', commentum_username: 'MalMod', commentum_user_role: 'user' },
-      { id: 102, commentum_client_type: 'simkl', commentum_user_id: '9999', commentum_username: 'SimklMod', commentum_user_role: 'user' },
+      { id: 101, commentum_client_type: 'anilist', commentum_user_id: '4242', commentum_username: 'AniModOne', commentum_user_role: 'user' },
+      { id: 102, commentum_client_type: 'anilist', commentum_user_id: '9999', commentum_username: 'AniModTwo', commentum_user_role: 'user' },
     ],
   })
   const deps = makeDeps(sb)
@@ -2099,7 +2114,29 @@ registerTest('final-audit staff-lifecycle & session-hygiene: /auth/me omits toke
   assertEquals(meBody.user.token, undefined, '/auth/me must omit raw session token')
   assertEquals(meBody.user.role, 'owner')
 
-  // Create moderator linked to mal:4242
+  // Reject creating staff linked to removed MAL/Simkl providers
+  for (const badProvider of ['mal', 'simkl']) {
+    const badRes = await handleAnnouncementsRequest(
+      new Request(`${BASE}/staff`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ownerSession}`,
+        },
+        body: JSON.stringify({
+          username: `bad_${badProvider}_mod`,
+          password: 'ModPassword#2026',
+          role: 'moderator',
+          linked_client_type: badProvider,
+          linked_user_id: '4242',
+        }),
+      }),
+      deps
+    )
+    assertEquals(badRes.status, 400, `Staff linking must reject unsupported provider ${badProvider}`)
+  }
+
+  // Create moderator linked to anilist:4242
   const createRes = await handleAnnouncementsRequest(
     new Request(`${BASE}/staff`, {
       method: 'POST',
@@ -2111,7 +2148,7 @@ registerTest('final-audit staff-lifecycle & session-hygiene: /auth/me omits toke
         username: 'mod_reassign',
         password: 'ModPassword#2026',
         role: 'moderator',
-        linked_client_type: 'mal',
+        linked_client_type: 'anilist',
         linked_user_id: '4242',
       }),
     }),
@@ -2120,12 +2157,12 @@ registerTest('final-audit staff-lifecycle & session-hygiene: /auth/me omits toke
   assertEquals(createRes.status, 201)
   const staffId = (await createRes.json()).staff.id
 
-  const malBefore = sb.tables.commentum_users.find(
-    (u: Row) => u.commentum_client_type === 'mal' && u.commentum_user_id === '4242'
+  const firstBefore = sb.tables.commentum_users.find(
+    (u: Row) => u.commentum_client_type === 'anilist' && u.commentum_user_id === '4242'
   )
-  assertEquals(malBefore?.commentum_user_role, 'moderator')
+  assertEquals(firstBefore?.commentum_user_role, 'moderator')
 
-  // Reassign staff link to simkl:9999 -> old mal:4242 MUST be revoked back to 'user'
+  // Reassign staff link to anilist:9999 -> old anilist:4242 MUST be revoked back to 'user'
   const patchRes = await handleAnnouncementsRequest(
     new Request(`${BASE}/staff/${staffId}`, {
       method: 'PATCH',
@@ -2134,7 +2171,7 @@ registerTest('final-audit staff-lifecycle & session-hygiene: /auth/me omits toke
         Authorization: `Bearer ${ownerSession}`,
       },
       body: JSON.stringify({
-        linked_client_type: 'simkl',
+        linked_client_type: 'anilist',
         linked_user_id: '9999',
       }),
     }),
@@ -2142,18 +2179,18 @@ registerTest('final-audit staff-lifecycle & session-hygiene: /auth/me omits toke
   )
   assertEquals(patchRes.status, 200)
 
-  const malAfter = sb.tables.commentum_users.find(
-    (u: Row) => u.commentum_client_type === 'mal' && u.commentum_user_id === '4242'
+  const firstAfter = sb.tables.commentum_users.find(
+    (u: Row) => u.commentum_client_type === 'anilist' && u.commentum_user_id === '4242'
   )
-  const simklAfter = sb.tables.commentum_users.find(
-    (u: Row) => u.commentum_client_type === 'simkl' && u.commentum_user_id === '9999'
+  const secondAfter = sb.tables.commentum_users.find(
+    (u: Row) => u.commentum_client_type === 'anilist' && u.commentum_user_id === '9999'
   )
-  assertEquals(malAfter?.commentum_user_role, 'user', 'Previous linked identity must be demoted when staff link changes')
-  assertEquals(simklAfter?.commentum_user_role, 'moderator', 'New linked identity must receive synced role')
+  assertEquals(firstAfter?.commentum_user_role, 'user', 'Previous linked identity must be demoted when staff link changes')
+  assertEquals(secondAfter?.commentum_user_role, 'moderator', 'New linked identity must receive synced role')
   const modCfg = sb.tables.config.find((c: Row) => c.key === 'moderator_users')
   const modList: string[] = modCfg ? JSON.parse(modCfg.value) : []
-  assert(!modList.includes('mal:4242'), 'Previous linked identity must be removed from config.moderator_users')
-  assert(modList.includes('simkl:9999'), 'New linked identity must be added to config.moderator_users')
+  assert(!modList.includes('anilist:4242'), 'Previous linked identity must be removed from config.moderator_users')
+  assert(modList.includes('anilist:9999'), 'New linked identity must be added to config.moderator_users')
 })
 
 registerTest('final-audit XSS & comment privacy: dashboard escapes untrusted HTML/URLs; 053 & media/comments protect private comment fields', async () => {
@@ -2422,8 +2459,8 @@ registerTest('Area B: real git merge with merge.ours.driver true preserves prote
   }
 })
 
-registerTest('Area C: provider-qualified voting isolates identical IDs across AniList/MAL/SIMKL and safely migrates legacy bare keys', async () => {
-  // 1. AniList:123 and MAL:123 and SIMKL:123 vote independently without collision
+registerTest('Area C: AniList-only provider-qualified voting rejects MAL/SIMKL and safely migrates legacy bare keys', async () => {
+  // 1. AniList users vote independently with provider-qualified keys
   let state = applyProviderVote({
     rawUserVotes: '{}',
     upvotes: 0,
@@ -2439,83 +2476,72 @@ registerTest('Area C: provider-qualified voting isolates identical IDs across An
   assertEquals(state.voteScore, 1)
   assertEquals(state.userVotes, { 'anilist:123': 'upvote' })
 
-  // MAL user 123 (including alias "myanimelist") votes independently
-  state = applyProviderVote({
-    rawUserVotes: state.userVotes,
-    upvotes: state.upvotes,
-    downvotes: state.downvotes,
-    voterProvider: 'myanimelist',
-    voterUserId: '123',
-    commentClientType: 'anilist',
-    voteType: 'upvote',
-  })
-  assertEquals(state.qualifiedKey, 'mal:123')
-  assertEquals(state.upvotes, 2)
-  assertEquals(state.downvotes, 0)
-  assertEquals(state.userVotes, { 'anilist:123': 'upvote', 'mal:123': 'upvote' })
+  // Unsupported providers (MAL, MyAnimeList, SIMKL) are strictly rejected
+  for (const badProvider of ['mal', 'myanimelist', 'simkl']) {
+    let threw = false
+    try {
+      applyProviderVote({
+        rawUserVotes: state.userVotes,
+        upvotes: state.upvotes,
+        downvotes: state.downvotes,
+        voterProvider: badProvider,
+        voterUserId: '123',
+        commentClientType: 'anilist',
+        voteType: 'upvote',
+      })
+    } catch {
+      threw = true
+    }
+    assertEquals(threw, true, `applyProviderVote must reject unsupported provider ${badProvider}`)
+  }
 
-  // SIMKL user 123 downvotes independently
+  // Second AniList user downvotes independently
   state = applyProviderVote({
     rawUserVotes: state.userVotes,
     upvotes: state.upvotes,
     downvotes: state.downvotes,
-    voterProvider: 'simkl',
-    voterUserId: '123',
+    voterProvider: 'anilist',
+    voterUserId: '456',
     commentClientType: 'anilist',
     voteType: 'downvote',
   })
-  assertEquals(state.upvotes, 2)
+  assertEquals(state.qualifiedKey, 'anilist:456')
+  assertEquals(state.upvotes, 1)
   assertEquals(state.downvotes, 1)
-  assertEquals(state.voteScore, 1)
+  assertEquals(state.voteScore, 0)
+  assertEquals(state.userVotes, { 'anilist:123': 'upvote', 'anilist:456': 'downvote' })
 
-  // MAL user 123 removes vote -> AniList:123 and SIMKL:123 untouched
+  // Removing vote for anilist:123 leaves anilist:456 untouched
   state = applyProviderVote({
     rawUserVotes: state.userVotes,
     upvotes: state.upvotes,
     downvotes: state.downvotes,
-    voterProvider: 'mal',
+    voterProvider: 'anilist',
     voterUserId: '123',
     commentClientType: 'anilist',
     voteType: 'remove',
   })
   assertEquals(state.nextVote, null)
-  assertEquals(state.upvotes, 1)
+  assertEquals(state.upvotes, 0)
   assertEquals(state.downvotes, 1)
-  assertEquals(state.voteScore, 0)
-  assertEquals(state.userVotes, { 'anilist:123': 'upvote', 'simkl:123': 'downvote' })
+  assertEquals(state.voteScore, -1)
+  assertEquals(state.userVotes, { 'anilist:456': 'downvote' })
 
   // Removing again is a safe no-op (never decrements below 0)
   state = applyProviderVote({
     rawUserVotes: state.userVotes,
     upvotes: state.upvotes,
     downvotes: state.downvotes,
-    voterProvider: 'mal',
+    voterProvider: 'anilist',
     voterUserId: '123',
     commentClientType: 'anilist',
     voteType: 'remove',
   })
-  assertEquals(state.upvotes, 1)
+  assertEquals(state.upvotes, 0)
   assertEquals(state.downvotes, 1)
 
-  // 2. Legacy bare-key anti-hijacking & safe same-provider migration
+  // 2. Legacy bare-key safe same-provider migration for AniList
   const legacyRaw = JSON.stringify({ '123': 'upvote' })
-
-  // MAL user 123 CANNOT hijack or remove an AniList comment's legacy bare key "123"
-  const malAttempt = applyProviderVote({
-    rawUserVotes: legacyRaw,
-    upvotes: 1,
-    downvotes: 0,
-    voterProvider: 'mal',
-    voterUserId: '123',
-    commentClientType: 'anilist',
-    voteType: 'remove',
-  })
-  assertEquals(malAttempt.migratedLegacyKey, false)
-  assertEquals(malAttempt.currentVote, null)
-  assertEquals(malAttempt.upvotes, 1)
-  assertEquals(malAttempt.userVotes, { '123': 'upvote' })
-
-  // AniList user 123 switching legacy bare upvote -> downvote migrates cleanly to "anilist:123"
   const anilistMigrate = applyProviderVote({
     rawUserVotes: legacyRaw,
     upvotes: 1,
@@ -2617,8 +2643,39 @@ registerTest('Area F & G: strict Supabase project/Storage isolation, disabled up
   const notifSrc = await readRepoFile('supabase/functions/notifications/index.ts')
   assert(!notifSrc.includes('.or(`client_type.eq.${client_type}'), 'notifications/index.ts must use parameterized .in() instead of raw .or() interpolation')
 
-  const danSrc = await readRepoFile('supabase/functions/dantotsu-sync/index.ts')
-  assert(!danSrc.includes('error: findErr.message'), 'dantotsu-sync/index.ts must not return raw findErr.message')
+  // Verify removed Dantotsu & cross-tracker files do not exist
+  for (const removedPath of [
+    'supabase/functions/dantotsu-sync/index.ts',
+    'supabase/functions/shared/dantotsuClient.ts',
+    'supabase/functions/shared/mediaMapping.ts',
+    'scripts/sync_media_mappings.py',
+  ]) {
+    let exists = true
+    try {
+      await readRepoFile(removedPath)
+    } catch {
+      exists = false
+    }
+    assertEquals(exists, false, `${removedPath} must be removed`)
+  }
+
+  // Verify migration 054 AniList-only clean reset invariants
+  const sql054 = await readRepoFile('supabase/migrations/054_hikaru_clean_anilist_reset.sql')
+  for (const req054 of [
+    'DELETE FROM public.comments',
+    'DELETE FROM public.commentum_users',
+    'DROP TABLE IF EXISTS public.dantotsu_id_mappings CASCADE;',
+    'DROP TABLE IF EXISTS public.dantotsu_media_cache CASCADE;',
+    'DROP TABLE IF EXISTS public.dantotsu_sync_meta CASCADE;',
+    'DROP TABLE IF EXISTS public.dantotsu_mod_tokens CASCADE;',
+    'DROP TABLE IF EXISTS public.media_id_map CASCADE;',
+    'comments_anilist_only_check',
+    'commentum_users_anilist_only_check',
+    'discord_users_anilist_only_check',
+    'anilist:7681631',
+  ]) {
+    assert(sql054.includes(req054), `054_hikaru_clean_anilist_reset.sql must include: ${req054}`)
+  }
 
   const healthSrc = await readRepoFile('supabase/functions/health/index.ts')
   assert(!healthSrc.includes('err.message'), 'health/index.ts must not echo raw err.message')

@@ -250,6 +250,12 @@ async function handleGetUserPoints(supabase: any, req: Request, body: any, param
       { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
+  if (!query_client_type) {
+    return new Response(
+      JSON.stringify({ error: 'Unsupported client_type. Only anilist is supported.' }),
+      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    )
+  }
 
   // Call the SQL function
   const { data, error } = await supabase
@@ -331,10 +337,16 @@ async function handleGetUserPoints(supabase: any, req: Request, body: any, param
  */
 async function handleGetLeaderboard(supabase: any, params: any) {
   const { client_type, page = 1, limit = 50 } = params
+  if (client_type && !normalizeClientType(client_type)) {
+    return new Response(
+      JSON.stringify({ error: 'Unsupported client_type. Only anilist is supported.' }),
+      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    )
+  }
 
   const { data, error } = await supabase
     .rpc('get_points_leaderboard', {
-      p_client_type: client_type || null,
+      p_client_type: client_type ? normalizeClientType(client_type) : 'anilist',
       p_page: page,
       p_limit: limit
     })
@@ -429,6 +441,13 @@ async function handleGetBatchUserPoints(supabase: any, params: any) {
       { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   }
+  const normBatchClient = normalizeClientType(client_type)
+  if (!normBatchClient) {
+    return new Response(
+      JSON.stringify({ error: 'Unsupported client_type. Only anilist is supported.' }),
+      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    )
+  }
 
   if (!user_ids || !Array.isArray(user_ids) || user_ids.length === 0) {
     return new Response(
@@ -447,7 +466,7 @@ async function handleGetBatchUserPoints(supabase: any, params: any) {
 
   const { data, error } = await supabase
     .rpc('get_batch_user_points', {
-      p_client_type: client_type,
+      p_client_type: normBatchClient,
       p_user_ids: user_ids
     })
 

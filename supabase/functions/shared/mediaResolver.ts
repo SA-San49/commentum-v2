@@ -1,8 +1,7 @@
-// Resolves a numeric AniList media id to { type, title, year, poster }.
-// Checks dantotsu_media_cache first, then AniList GraphQL; successful
-// lookups are written back to the cache so future comments and page
-// loads inherit them. This exists so comments never get persisted with
-// 'Unknown Media' when the id alone is enough to know the title.
+// Resolves a numeric AniList media id to { type, title, year, poster }
+// via AniList GraphQL with in-memory caching so comments never persist
+// with 'Unknown Media' when the AniList ID can be resolved.
+import { HIKARU_USER_AGENT } from './hikaruConfig.ts'
 
 export interface ResolvedMedia {
   media_type: string
@@ -16,14 +15,10 @@ export function isUnknownMediaTitle(title?: string | null): boolean {
 }
 
 const ANILIST_GRAPHQL = 'https://graphql.anilist.co'
-
-// An id that fails to resolve is not retried for 60s, so page loads and
-// comment ingestion never hammer AniList for dead/missing ids.
-const resolveCooldown = new Map<number, number>()
+const resolveCache = new Map<string, ResolvedMedia>()
+const resolveCooldown = new Map<string, number>()
 const RESOLVE_COOLDOWN_MS = 60_000
 
-// AniList anime and manga ids are independent namespaces that can share
-// numbers, so pass the media type hint whenever the caller knows it.
 function anilistTypeHint(hint?: string | null): 'ANIME' | 'MANGA' | null {
   if (!hint) return null
   const h = hint.toLowerCase()
@@ -33,32 +28,23 @@ function anilistTypeHint(hint?: string | null): 'ANIME' | 'MANGA' | null {
 }
 
 export async function resolveMediaById(
-  db: any,
+  _db: any,
   mediaId: number,
   mediaTypeHint?: string | null
 ): Promise<ResolvedMedia | null> {
   if (!Number.isInteger(mediaId) || mediaId <= 0) return null
 
-  // 1. Cache lookup
-  try {
-    const { data: cached } = await db
-      .from('dantotsu_media_cache')
-      .select('media_type, media_title, media_year, media_poster')
-      .eq('media_id', mediaId)
-      .maybeSingle()
-    if (cached && !isUnknownMediaTitle(cached.media_title)) {
-      return cached as ResolvedMedia
-    }
-  } catch (_) {
-    // cache read failure is not fatal — fall through to AniList
+  const typeVar = anilistTypeHint(mediaTypeHint)
+  const cacheKey = `${typeVar || 'ANY'}:${mediaId}`
+  const cached = resolveCache.get(cacheKey)
+  if (cached && !isUnknownMediaTitle(cached.media_title)) {
+    return cached
   }
 
-  // 2. AniList fetch, rate-limited per id
-  const lastAttempt = resolveCooldown.get(mediaId)
+  const lastAttempt = resolveCooldown.get(cacheKey)
   if (lastAttempt && Date.now() - lastAttempt < RESOLVE_COOLDOWN_MS) return null
-  resolveCooldown.set(mediaId, Date.now())
+  resolveCooldown.set(cacheKey, Date.now())
 
-  const typeVar = anilistTypeHint(mediaTypeHint)
   try {
     const query = `query ($id: Int${typeVar ? ', $type: MediaType' : ''}) {
       Media(id: $id${typeVar ? ', type: $type' : ''}) {
@@ -68,12 +54,13 @@ export async function resolveMediaById(
         startDate { year }
       }
     }`
+
     const res = await fetch(ANILIST_GRAPHQL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
-        'User-Agent': 'AnymeX-Commentum/2.0',
+        'User-Agent': HIKARU_USER_AGENT,
       },
       body: JSON.stringify({
         query,
@@ -81,10 +68,12 @@ export async function resolveMediaById(
       }),
       signal: AbortSignal.timeout(8000),
     })
+
     if (!res.ok) {
       console.warn(`[mediaResolver] AniList HTTP ${res.status} for media ${mediaId}`)
       return null
     }
+
     const json = await res.json()
     const m = json?.data?.Media
     const title = m?.title?.userPreferred || m?.title?.english || m?.title?.romaji
@@ -97,16 +86,8 @@ export async function resolveMediaById(
       media_poster: m.coverImage?.large ?? null,
     }
 
-    // 3. Persist so ingested comments, reports and the media header can use it
-    try {
-      await db.from('dantotsu_media_cache').upsert(
-        { media_id: mediaId, ...resolved, fetched_at: new Date().toISOString() },
-        { onConflict: 'media_id' }
-      )
-    } catch (err) {
-      console.warn('[mediaResolver] Cache upsert failed:', err)
-    }
-
+    if (resolveCache.size > 1000) resolveCache.clear()
+    resolveCache.set(cacheKey, resolved)
     return resolved
   } catch (err) {
     console.warn(`[mediaResolver] AniList fetch failed for media ${mediaId}:`, err)

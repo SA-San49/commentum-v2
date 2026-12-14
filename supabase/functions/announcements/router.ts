@@ -852,7 +852,7 @@ async function handleCreateStaff(
   const normalizedLinkedProvider = linked_client_type ? normalizeProvider(linked_client_type) : ''
   const trimmedLinkedUserId = linked_user_id ? String(linked_user_id).trim() : ''
   if (trimmedLinkedUserId && !normalizedLinkedProvider) {
-    return jsonResponse({ error: 'Valid linked_client_type (anilist, mal, or simkl) is required when linked_user_id is provided' }, 400)
+    return jsonResponse({ error: 'Valid linked_client_type (anilist) is required when linked_user_id is provided' }, 400)
   }
 
   const { hash, salt } = await hashPassword(password)
@@ -918,7 +918,7 @@ async function handleUpdateStaff(
   if (body.linked_client_type !== undefined) {
     const nextProvider = body.linked_client_type ? normalizeProvider(body.linked_client_type) : ''
     if (body.linked_client_type && !nextProvider) {
-      return jsonResponse({ error: 'Invalid linked_client_type (must be anilist, mal, or simkl)' }, 400)
+      return jsonResponse({ error: 'Invalid linked_client_type (only anilist is supported)' }, 400)
     }
     if (target.role === 'owner' && isProtectedOwner(target.linked_client_type, target.linked_user_id) && nextProvider !== normalizeProvider(target.linked_client_type)) {
       return jsonResponse({ error: 'Cannot change or unlink a protected Global Owner provider' }, 403)
@@ -988,7 +988,7 @@ async function handleUpdateStaff(
   const effectiveLinkedProvider = updatePayload.linked_client_type !== undefined ? updatePayload.linked_client_type : target.linked_client_type
   const effectiveLinkedId = updatePayload.linked_user_id !== undefined ? updatePayload.linked_user_id : target.linked_user_id
   if (effectiveLinkedId && !normalizeProvider(effectiveLinkedProvider)) {
-    return jsonResponse({ error: 'Valid linked_client_type (anilist, mal, or simkl) is required when linked_user_id is set' }, 400)
+    return jsonResponse({ error: 'Valid linked_client_type (anilist) is required when linked_user_id is set' }, 400)
   }
 
   const updated = await saveDashboardUser(supabase, updatePayload)
@@ -1159,7 +1159,7 @@ async function verifyAdmin(
     }
   }
 
-  // 3. Client token verification (OAuth from AniList/MAL/Simkl)
+  // 3. Client token verification (AniList OAuth)
   const oauthClientType = client_type || req.headers.get('x-client-type')
   const oauthToken = access_token || (oauthClientType ? extractOAuthTokenFromGetRequest(req) : null)
   if (oauthClientType && oauthToken) {

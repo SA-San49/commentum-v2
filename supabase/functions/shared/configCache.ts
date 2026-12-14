@@ -149,8 +149,6 @@ export async function forceRefreshCache(supabase: any): Promise<void> {
 function normalizeConfigProvider(provider: string | null | undefined): string {
   const raw = String(provider ?? '').toLowerCase().trim()
   if (raw === 'anilist') return 'anilist'
-  if (raw === 'mal' || raw === 'myanimelist') return 'mal'
-  if (raw === 'simkl') return 'simkl'
   return ''
 }
 

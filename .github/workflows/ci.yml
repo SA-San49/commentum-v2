@@ -44,7 +44,7 @@ jobs:
             echo "FAILED: $FAILED of $COUNT TypeScript files failed deno check"
             exit 1
           fi
-          echo "OK: deno check passed across $COUNT TypeScript files (all 15 Edge Functions, shared modules, Discord handlers, and tests)"
+          echo "OK: deno check passed across $COUNT TypeScript files (all 14 Edge Functions, shared modules, Discord handlers, and tests)"
 
       - name: Run Automated Security, Ownership & Behavioral Tests (Deno)
         run: |
@@ -117,7 +117,27 @@ jobs:
               txt = p.read_text()
               assert "storage.buckets" not in txt and "createBucket" not in txt and ".storage.from(" not in txt,                   f"Unexpected Supabase Storage bucket reference found in {p}"
 
-          print(f"OK: Verified {len(files)} SQL migrations (no duplicate prefixes, idempotent renames, concurrency-hardened triggers, zero Storage buckets)")
+          # Verify Dantotsu integration & cross-tracker mapping files are removed and migration 054 enforces AniList-only
+          for removed in [
+              Path("supabase/functions/dantotsu-sync"),
+              Path("supabase/functions/shared/dantotsuClient.ts"),
+              Path("supabase/functions/shared/mediaMapping.ts"),
+              Path("scripts/sync_media_mappings.py"),
+          ]:
+              assert not removed.exists(), f"Removed legacy Dantotsu/cross-tracker path still exists: {removed}"
+          s054 = (mig_dir / "054_hikaru_clean_anilist_reset.sql").read_text()
+          for required054 in [
+              "DROP TABLE IF EXISTS public.dantotsu_id_mappings CASCADE;",
+              "DROP TABLE IF EXISTS public.dantotsu_media_cache CASCADE;",
+              "DROP TABLE IF EXISTS public.dantotsu_sync_meta CASCADE;",
+              "DROP TABLE IF EXISTS public.dantotsu_mod_tokens CASCADE;",
+              "DROP TABLE IF EXISTS public.media_id_map CASCADE;",
+              "comments_anilist_only_check",
+              "commentum_users_anilist_only_check",
+              "anilist:7681631",
+          ]:
+              assert required054 in s054, f"Missing required AniList-only clean reset statement in 054: {required054}"
+          print(f"OK: Verified {len(files)} SQL migrations (no duplicate prefixes, idempotent renames, concurrency-hardened triggers, AniList-only reset, zero Storage buckets)")
           PY
 
       - name: Verify workflow YAML syntax, isolation, upstream merge driver & injection safety

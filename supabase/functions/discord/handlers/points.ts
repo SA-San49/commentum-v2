@@ -14,12 +14,14 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const opt = (options: any[], name: string) => options?.find((o: any) => o.name === name)?.value
 const clip = (s: string, n = 200) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 const fmt = (n: number) => Number(n).toLocaleString('en-US')
-// 'myanimelist' and 'mal' are the same platform
 const normClient = (c: string) => {
   const v = String(c || '').toLowerCase().trim()
-  return v === 'myanimelist' ? 'mal' : v
+  return v === 'anilist' ? 'anilist' : ''
 }
-const aliases = (c: string) => (normClient(c) === 'mal' ? ['mal', 'myanimelist'] : [normClient(c)])
+const aliases = (c: string) => {
+  const norm = normClient(c)
+  return norm ? [norm] : []
+}
 
 interface Target {
   userId: string

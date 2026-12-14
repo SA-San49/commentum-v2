@@ -153,4 +153,10 @@ jobs:
             --project-ref "$SUPABASE_PROJECT_REF" \
             --no-verify-jwt \
             --yes
+          if supabase functions list --project-ref "$SUPABASE_PROJECT_REF" | grep -q "dantotsu-sync"; then
+            echo "Deleting removed legacy Edge Function: dantotsu-sync"
+            supabase functions delete dantotsu-sync --project-ref "$SUPABASE_PROJECT_REF" --yes
+          else
+            echo "Legacy Edge Function dantotsu-sync is already absent."
+          fi
           supabase functions list --project-ref "$SUPABASE_PROJECT_REF"

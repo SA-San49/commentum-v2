@@ -62,7 +62,7 @@ export const HIKARU_INITIAL_OWNER = {
 } as const
 
 // Strictly provider-qualified protected global owner identities (provider:user_id).
-// Bare numeric IDs are never trusted because AniList, MAL, and SIMKL ID spaces overlap.
+// Bare numeric IDs are never trusted; identities are strictly qualified as anilist:<user_id>.
 export const HIKARU_PROTECTED_OWNER_IDENTITIES = [
   `${HIKARU_INITIAL_OWNER.linkedProvider}:${HIKARU_INITIAL_OWNER.linkedProviderUserId}`,
 ] as const

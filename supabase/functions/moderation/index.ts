@@ -1,7 +1,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
 import { verifyAdminAccess, getUserRole, canModerate, getDisplayRole, extractAuthToken, resolveEffectiveTargetRole, normalizeProvider, providerDbVariants } from '../shared/auth.ts'
-import { verifyClientToken, VerifiedUser } from '../shared/clientAuth.ts'
+import { verifyClientToken, VerifiedUser, isClientTypeSupported, normalizeClientType } from '../shared/clientAuth.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
 import { queueFcmNotification } from '../shared/fcmNotifications.ts'
 
@@ -27,7 +27,7 @@ function stripSensitiveFields(obj: any): any {
  * Provider-aware target resolution for user moderation actions.
  * - If target_client_type is specified, validates it and scopes strictly to that provider.
  * - If omitted and target_user_id matches rows across multiple distinct providers,
- *   fails closed (400) so an AniList user and a MAL/SIMKL user sharing a numeric ID
+ *   fails closed (400) so distinct provider records can never be jointly moderated
  *   are never jointly moderated by accident.
  */
 async function resolveModerationTargets(
@@ -46,7 +46,7 @@ async function resolveModerationTargets(
     if (!normalized) {
       return {
         errorResponse: new Response(
-          JSON.stringify({ error: 'Invalid target_client_type (must be anilist, mal, or simkl)' }),
+          JSON.stringify({ error: 'Invalid target_client_type (only anilist is supported)' }),
           { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
@@ -73,7 +73,7 @@ async function resolveModerationTargets(
       return {
         errorResponse: new Response(
           JSON.stringify({
-            error: 'Multiple providers found for target_user_id; specify target_client_type explicitly (anilist, mal, or simkl)'
+            error: 'Multiple providers found for target_user_id; specify target_client_type=anilist explicitly'
           }),
           { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
@@ -107,8 +107,14 @@ serve(async (req) => {
       )
     }
 
-    // Verify the client token with the provider API
-    const verifiedUser = await verifyClientToken(client_type, access_token)
+    if (!isClientTypeSupported(client_type)) {
+      return new Response(
+        JSON.stringify({ error: 'Unsupported client_type. Only anilist is supported.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    // Verify the client token with AniList
+    const verifiedUser = await verifyClientToken(normalizeClientType(client_type), access_token)
     if (!verifiedUser) {
       return new Response(
         JSON.stringify({ error: 'Invalid or expired access token' }),

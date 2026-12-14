@@ -3,18 +3,13 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denone
 import { getLanguageName } from '../shared/translate.ts'
 import { resolveUserBadges } from '../shared/badges.ts'
 import { getConfig } from '../shared/configCache.ts'
-import { syncMediaFromDantotsu } from '../shared/dantotsuClient.ts'
-import { resolveAnilistMediaId } from '../shared/mediaMapping.ts'
+import { normalizeClientType } from '../shared/clientAuth.ts'
 import { resolveMediaById, isUnknownMediaTitle } from '../shared/mediaResolver.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
-
-// Media this isolate has already served once (later loads never wait on Dantotsu)
-const seenMedia = new Set<string>()
-const FIRST_LOAD_WAIT_MS = 3000
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -36,7 +31,7 @@ serve(async (req) => {
     const limit = limitParam ? parseInt(limitParam) : null
     const sort = url.searchParams.get('sort') || 'newest'
 
-    // Validate required parameters
+    // Validate required parameters (AniList-only)
     if (!media_id || !client_type) {
       return new Response(
         JSON.stringify({ error: 'media_id and client_type are required' }),
@@ -44,86 +39,17 @@ serve(async (req) => {
       )
     }
 
-    // On-demand sync from Dantotsu (AniList directly, or resolved from MAL / SIMKL).
-    // The id resolution stays in the foreground exactly as before; only the
-    // Dantotsu sync itself runs in the background so /media never blocks on it.
-    // Local comments are returned right away (stale-while-revalidate), so the
-    // next load sees any new Dantotsu comments. Only the very first load of a
-    // media in this isolate waits, and then for at most FIRST_LOAD_WAIT_MS.
-    let syncAnilistId: number | null = null
-    if (client_type === 'anilist') {
-      const mid = parseInt(media_id, 10)
-      if (!isNaN(mid)) syncAnilistId = mid
-    } else {
-      const mediaType = url.searchParams.get('media_type') || url.searchParams.get('type')
-      syncAnilistId = await resolveAnilistMediaId(supabase, client_type, media_id, mediaType)
+    const normalizedClientType = normalizeClientType(client_type)
+    if (!normalizedClientType) {
+      return new Response(
+        JSON.stringify({ error: 'Unsupported client_type. Only anilist is supported.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
     }
 
-    const syncPromise: Promise<void> = syncAnilistId
-      ? syncMediaFromDantotsu(supabase, syncAnilistId, page || 1)
-          .catch((err) => console.error('[media] background Dantotsu sync failed:', err))
-      : Promise.resolve()
-
-    // @ts-ignore EdgeRuntime is provided by the Supabase edge runtime
-    if (typeof EdgeRuntime !== 'undefined' && EdgeRuntime.waitUntil) {
-      // @ts-ignore EdgeRuntime is provided by the Supabase edge runtime
-      EdgeRuntime.waitUntil(syncPromise)
-    }
-    const seenKey = `${client_type}:${media_id}`
-    if (!seenMedia.has(seenKey)) {
-      if (seenMedia.size > 2000) seenMedia.clear()
-      seenMedia.add(seenKey)
-      await Promise.race([syncPromise, new Promise((r) => setTimeout(r, FIRST_LOAD_WAIT_MS))])
-    }
-
-    // ====================================
-    // Cross-client merge (media_id_map)
-    // The same show lives under different ids per client (anilist 21 =
-    // mal 21 = simkl 38636 for One Piece). If a mapping exists, match
-    // comments from ALL equivalent (client_type, media_id) pairs so
-    // everyone sees one shared thread. Read-time merge only — comments
-    // are still stored per-client and unmapped media behaves exactly
-    // as before. ?merge=false restores the old single-client read.
-    // ====================================
-    const SAFE_OR_ID = /^[A-Za-z0-9_.-]+$/ // PostgREST .or() value safety
-    let mediaFilter: { client_type: string; media_id: string }[] = [
-      { client_type, media_id },
-    ]
-    let merged = false
-    if (url.searchParams.get('merge') !== 'false') {
-      try {
-        const { data: selfMap } = await supabase
-          .from('media_id_map')
-          .select('map_key')
-          .eq('client_type', client_type)
-          .eq('media_id', media_id)
-          .maybeSingle()
-        if (selfMap?.map_key) {
-          const { data: equivs } = await supabase
-            .from('media_id_map')
-            .select('client_type, media_id')
-            .eq('map_key', selfMap.map_key)
-          const resolved = (equivs || [])
-            .map((e: any) => ({ client_type: String(e.client_type), media_id: String(e.media_id) }))
-            .filter((e: any) => SAFE_OR_ID.test(e.client_type) && SAFE_OR_ID.test(e.media_id))
-          if (resolved.length > 1) {
-            mediaFilter = resolved
-            merged = true
-          }
-        }
-      } catch (_) {
-        // Mapping lookup failed — fall back to single-client behavior
-      }
-    }
-
+    const merged = false
     const applyMediaFilter = (q: any) =>
-      merged
-        ? q.or(
-            mediaFilter
-              .map((p) => `and(client_type.eq.${p.client_type},media_id.eq.${p.media_id})`)
-              .join(',')
-          )
-        : q.eq('media_id', media_id).eq('client_type', client_type)
+      q.eq('media_id', media_id).eq('client_type', normalizedClientType)
 
     // Build order by
     let orderBy: Record<string, string> = { created_at: 'desc' }
@@ -198,7 +124,7 @@ serve(async (req) => {
     // With cross-client merge a page can contain users from DIFFERENT
     // clients, and the batch RPCs are per-client — so group the ids by
     // each comment's own client_type and key results as "client:user_id"
-    // (user_id alone can collide across clients: anilist 123 ≠ mal 123).
+    // (qualified by provider + user_id).
     const byClient = new Map<string, string[]>()
     for (const c of comments || []) {
       if (c.deleted || !c.user_id || !c.client_type) continue
@@ -341,8 +267,7 @@ serve(async (req) => {
       mediaPoster: firstNonDeleted.media_poster
     } : null
 
-    // Fallback: If mediaTitle is 'Unknown Media' or missing, resolve from
-    // dantotsu_media_cache, falling back to a live AniList fetch (cached)
+    // Fallback: If mediaTitle is 'Unknown Media' or missing, resolve via AniList GraphQL
     if (mediaInfo && isUnknownMediaTitle(mediaInfo.mediaTitle)) {
       const midNum = parseInt(media_id)
       if (!isNaN(midNum)) {

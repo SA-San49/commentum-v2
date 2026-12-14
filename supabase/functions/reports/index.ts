@@ -1,19 +1,12 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
 import { verifyAdminAccess, getDisplayRole, extractAuthToken, canModerate, resolveEffectiveTargetRole, isSameProviderIdentity } from '../shared/auth.ts'
-import { verifyClientToken } from '../shared/clientAuth.ts'
+import { verifyClientToken, isClientTypeSupported, normalizeClientType } from '../shared/clientAuth.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
 import { queueFcmNotification } from '../shared/fcmNotifications.ts'
 import { getConfigs } from '../shared/configCache.ts'
 import { checkRateLimits, rateLimitedResponse } from '../shared/rateLimit.ts'
 import { getActiveRestriction, restrictionResponse } from '../shared/restrictions.ts'
-import {
-  danAuthenticate,
-  getDanModAuth,
-  danReportComment,
-  danDeleteComment,
-} from '../shared/dantotsuClient.ts'
-
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -31,7 +24,7 @@ serve(async (req) => {
     )
 
     const reqBody = await req.json()
-    const { action, comment_id, reporter_info, reason, notes, client_type, access_token, resolution, review_notes, delete_comment, token, anilist_token } = reqBody
+    const { action, comment_id, reporter_info, reason, notes, client_type, resolution, review_notes, delete_comment } = reqBody
     switch (action) {
       case 'create': {
         const authToken = extractAuthToken(req, reqBody)
@@ -42,7 +35,13 @@ serve(async (req) => {
             { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           )
         }
-        const verifiedReporter = await verifyClientToken(reporterClientType, authToken)
+        if (!isClientTypeSupported(reporterClientType)) {
+          return new Response(
+            JSON.stringify({ error: 'Unsupported client_type. Only anilist is supported.' }),
+            { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          )
+        }
+        const verifiedReporter = await verifyClientToken(normalizeClientType(reporterClientType), authToken)
         if (!verifiedReporter) {
           return new Response(
             JSON.stringify({ error: 'Invalid or expired access token' }),
@@ -351,40 +350,6 @@ async function handleCreateReport(supabase: any, params: any) {
     })
   }
 
-  // Queue Dantotsu 2-way report sync in background - NON-BLOCKING
-  const danReportPromise = (async () => {
-    try {
-      const { data: mapping } = await supabase
-        .from('dantotsu_id_mappings')
-        .select('dantotsu_comment_id')
-        .eq('commentum_id', comment_id)
-        .maybeSingle()
-
-      if (mapping?.dantotsu_comment_id) {
-        let auth = token ? await danAuthenticate(token, supabase) : null
-        if (!auth) auth = await getDanModAuth(supabase)
-        if (auth) {
-          const success = await danReportComment({
-            authToken: auth.authToken,
-            danCommentId: mapping.dantotsu_comment_id,
-            username: comment.username || 'unknown',
-            mediaTitle: comment.media_title || 'Unknown Media',
-            reporter: reporterUsername || 'unknown',
-            reportedId: String(comment.user_id),
-          })
-          console.log(`[DantotsuSync] Reported comment ${comment_id} on Dantotsu (${mapping.dantotsu_comment_id}): ${success}`)
-        }
-      }
-    } catch (err) {
-      console.error('[DantotsuSync] Error syncing report to Dantotsu:', err)
-    }
-  })()
-  // @ts-ignore
-  if (typeof EdgeRuntime !== 'undefined' && EdgeRuntime.waitUntil) {
-    // @ts-ignore
-    EdgeRuntime.waitUntil(danReportPromise)
-  }
-
   return new Response(
     JSON.stringify({
       success: true,
@@ -520,84 +485,6 @@ async function handleResolveReport(supabase: any, params: any) {
     .single()
 
   if (error) throw error
-
-  // If report resolution deleted the comment, sync delete to Dantotsu - NON-BLOCKING
-  if (delete_comment) {
-    (async () => {
-      try {
-        const { data: mapping } = await supabase
-          .from('dantotsu_id_mappings')
-          .select('dantotsu_comment_id')
-          .eq('commentum_id', comment_id)
-          .maybeSingle()
-
-        if (mapping?.dantotsu_comment_id) {
-          const auth = await getDanModAuth(supabase)
-          if (auth) {
-            const success = await danDeleteComment({
-              authToken: auth.authToken,
-              danCommentId: mapping.dantotsu_comment_id,
-            })
-            console.log(`[DantotsuSync] Report resolve deleted comment ${comment_id} on Dantotsu (${mapping.dantotsu_comment_id}): ${success}`)
-          }
-        }
-      } catch (err) {
-        console.error('[DantotsuSync] Error syncing report delete to Dantotsu:', err)
-      }
-    })()
-  }
-
-  // Queue Discord notification for report resolution in background - NON-BLOCKING
-  queueDiscordNotification({
-    type: resolution === 'resolved' ? 'report_resolved' : 'report_dismissed',
-    comment: {
-      id: fullComment.id,
-      username: fullComment.username,
-      user_id: fullComment.user_id,
-      content: fullComment.content,
-      client_type: fullComment.client_type,
-      media_id: fullComment.media_id,
-      media_type: fullComment.media_type
-    },
-    moderator: {
-      id: moderator_id,
-      username: verifiedUser.username
-    },
-    media: {
-      id: fullComment.media_id,
-      title: fullComment.media_title,
-      type: fullComment.media_type,
-      year: fullComment.media_year,
-      poster: fullComment.media_poster,
-      client_type: fullComment.client_type
-    },
-    reason: review_notes || `Report ${resolution}`,
-    reportReason: reports[reportIndex].reason
-  })
-
-  // FCM: Notify the comment author about report resolution
-  queueFcmNotification({
-    type: resolution === 'resolved' ? 'report_resolved' : 'report_dismissed',
-    targetUserId: fullComment.user_id,
-    targetClientType: fullComment.client_type || 'anilist',
-    comment: {
-      id: fullComment.id,
-      username: fullComment.username,
-      content: fullComment.content,
-      client_type: fullComment.client_type,
-      media_id: fullComment.media_id,
-      media_type: fullComment.media_type,
-      media_title: fullComment.media_title,
-    },
-    moderator: { id: moderator_id, username: verifiedUser.username, avatar: verifiedUser.avatar_url },
-    media: {
-      id: fullComment.media_id,
-      title: fullComment.media_title,
-      type: fullComment.media_type,
-      client_type: fullComment.client_type,
-    },
-    reportReason: reports[reportIndex].reason,
-  })
 
   return new Response(
     JSON.stringify({

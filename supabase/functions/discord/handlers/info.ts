@@ -308,8 +308,6 @@ export async function handleStatsCommand(supabase: any, userRole: string) {
 
     // Platform breakdown
     const anilistUsers = discordUsers?.filter((user: any) => user.platform_type === 'anilist').length || 0
-    const malUsers = discordUsers?.filter((user: any) => user.platform_type === 'myanimelist').length || 0
-    const simklUsers = discordUsers?.filter((user: any) => user.platform_type === 'simkl').length || 0
 
     // Get configured servers
     const { data: servers } = await supabase
@@ -340,8 +338,6 @@ export async function handleStatsCommand(supabase: any, userRole: string) {
       admins,
       superAdmins,
       anilistUsers,
-      malUsers,
-      simklUsers,
       systemEnabled,
       votingEnabled,
       reportingEnabled,
@@ -393,7 +389,6 @@ function getHelpContent(role: string): string {
     `• \`/note user_id action:<view|add|clear> [text]\` - Staff notes (clear = admin)\n` +
     `• \`/bans [type] [page]\` - Active bans, shadow bans and mutes\n` +
     `• \`/audit [limit] [moderator_id]\` - Recent moderation actions\n` +
-    `• \`/sync_status\` - Dantotsu sync health\n` +
     `• \`/delete comment_id\` - Delete a comment\n` +
     `• \`/points_check user_id\` - Points and adjustments\n`;
 
@@ -407,7 +402,7 @@ function getHelpContent(role: string): string {
     `• \`/config action [key] [value]\` - Manage config\n` +
     `• \`/add\` - Configure a server\n`;
 
-  const footer = `\n🔗 **Platforms:** AniList, MyAnimeList, SIMKL`;
+  const footer = `\n🔗 **Platform:** AniList`;
 
   switch (role) {
     case 'owner':

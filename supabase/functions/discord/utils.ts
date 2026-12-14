@@ -51,9 +51,9 @@ export function createDiscordResponse(content: string, ephemeral: boolean = fals
         flags: ephemeral ? 64 : 0
       }
     }),
-    { 
-      status: 200, 
-      headers: { 'Content-Type': 'application/json' } 
+    {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
     }
   )
 }
@@ -88,9 +88,9 @@ export function createEmbedResponse(title: string, description: string, fields: 
         flags: ephemeral ? 64 : 0
       }
     }),
-    { 
-      status: 200, 
-      headers: { 'Content-Type': 'application/json' } 
+    {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
     }
   )
 }
@@ -99,7 +99,7 @@ export function createCommentEmbed(comment: any, showFullContent: boolean = fals
   const reports = JSON.parse(comment.reports || '[]')
   const userVotes = JSON.parse(comment.user_votes || '{}')
   const tags = JSON.parse(comment.tags || '[]')
-  
+
   const fields = [
     {
       name: 'Author',
@@ -139,7 +139,7 @@ export function createCommentEmbed(comment: any, showFullContent: boolean = fals
   if (comment.pinned) statusFields.push('Pinned')
   if (comment.locked) statusFields.push('Locked')
   if (comment.edited) statusFields.push(`Edited (${comment.edit_count})`)
-  
+
   if (statusFields.length > 0) {
     fields.push({
       name: 'Status',
@@ -158,11 +158,11 @@ export function createCommentEmbed(comment: any, showFullContent: boolean = fals
   // Add content preview (mask if deleted for regular users, spoiler for mods)
   let content = ''
   if (comment.deleted) {
-    const rawContent = showFullContent ? comment.content : 
+    const rawContent = showFullContent ? comment.content :
       comment.content.length > 200 ? comment.content.substring(0, 200) + '...' : comment.content
     content = isMod ? `||${rawContent}||` : '*[This comment has been deleted]*'
   } else {
-    content = showFullContent ? comment.content : 
+    content = showFullContent ? comment.content :
       comment.content.length > 200 ? comment.content.substring(0, 200) + '...' : comment.content
   }
 
@@ -228,7 +228,7 @@ export function createUserEmbed(user: any, comments: any[], discordRegistration?
   if (userStatus?.shadow_banned) statusFields.push('Shadow Banned')
   if (userStatus?.muted_until && new Date(userStatus.muted_until) > new Date()) statusFields.push(`Muted until ${new Date(userStatus.muted_until).toLocaleDateString()}`)
   if (userStatus?.warnings > 0) statusFields.push(`${userStatus.warnings} warnings`)
-  
+
   if (statusFields.length > 0) {
     fields.push({
       name: 'Status',
@@ -278,7 +278,7 @@ export function createStatsEmbed(stats: any): Response {
     },
     {
       name: 'Platforms',
-      value: `AniList: ${stats.anilistUsers} | MAL: ${stats.malUsers} | SIMKL: ${stats.simklUsers}`,
+      value: `AniList: ${stats.anilistUsers}`,
       inline: true
     }
   ]
@@ -470,4 +470,4 @@ export function createUpdateEmbedWithComponentsResponse(
     { status: 200, headers: { 'Content-Type': 'application/json' } }
   )
 }
-
+

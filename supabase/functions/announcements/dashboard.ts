@@ -1544,8 +1544,6 @@ export function renderAnnouncementDashboard(): string {
               <label class="form-label">Link Provider (Optional)</label>
               <select id="newStaffClientType" class="form-control">
                 <option value="anilist">AniList</option>
-                <option value="myanimelist">MyAnimeList</option>
-                <option value="simkl">Simkl</option>
               </select>
             </div>
             <div class="form-group">

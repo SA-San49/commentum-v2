@@ -55,8 +55,7 @@ export function parseUserVotesMap(
 /**
  * Applies a provider-scoped vote transition onto a comment's user_votes map.
  *
- * Keys are stored strictly as "<normalized_provider>:<user_id>" (e.g. "anilist:123",
- * "mal:123", "simkl:123") so identical numeric IDs across different OAuth providers
+ * Keys are stored strictly as "<normalized_provider>:<user_id>" (e.g. "anilist:123")
  * never collide or overwrite one another.
  *
  * Legacy compatibility: if a pre-hardening bare key ("<user_id>") exists in user_votes,

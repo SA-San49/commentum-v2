@@ -110,8 +110,6 @@ async function handleGlobalCommandSync(): Promise<Response> {
 
   const PLATFORM_CHOICES = [
     { name: 'AniList', value: 'anilist' },
-    { name: 'MyAnimeList', value: 'myanimelist' },
-    { name: 'SIMKL', value: 'simkl' }
   ]
 
   // Define all global slash commands
@@ -127,9 +125,7 @@ async function handleGlobalCommandSync(): Promise<Response> {
           required: true,
           choices: [
             { name: 'AniList', value: 'anilist' },
-            { name: 'MyAnimeList', value: 'myanimelist' },
-            { name: 'SIMKL', value: 'simkl' }
-          ]
+                          ]
         },
         {
           name: 'user_id',
@@ -168,7 +164,6 @@ async function handleGlobalCommandSync(): Promise<Response> {
             { name: 'Spoiler', value: 'spoiler' },
             { name: 'NSFW', value: 'nsfw' },
             { name: 'Off Topic', value: 'off_topic' },
-            { name: 'Other', value: 'other' }
           ]
         },
         {
@@ -454,9 +449,7 @@ async function handleGlobalCommandSync(): Promise<Response> {
           required: false,
           choices: [
             { name: 'AniList', value: 'anilist' },
-            { name: 'MyAnimeList', value: 'myanimelist' },
-            { name: 'SIMKL', value: 'simkl' }
-          ]
+                          ]
         }
       ]
     },
@@ -492,9 +485,7 @@ async function handleGlobalCommandSync(): Promise<Response> {
           required: false,
           choices: [
             { name: 'AniList', value: 'anilist' },
-            { name: 'MyAnimeList', value: 'myanimelist' },
-            { name: 'SIMKL', value: 'simkl' }
-          ]
+                          ]
         }
       ]
     },
@@ -516,9 +507,7 @@ async function handleGlobalCommandSync(): Promise<Response> {
           required: false,
           choices: [
             { name: 'AniList', value: 'anilist' },
-            { name: 'MyAnimeList', value: 'myanimelist' },
-            { name: 'SIMKL', value: 'simkl' }
-          ]
+                          ]
         }
       ]
     },
@@ -591,10 +580,7 @@ async function handleGlobalCommandSync(): Promise<Response> {
           choices: [
             { name: 'All Platforms', value: 'all' },
             { name: 'AniList', value: 'anilist' },
-            { name: 'MyAnimeList', value: 'myanimelist' },
-            { name: 'SIMKL', value: 'simkl' },
-            { name: 'Other', value: 'other' }
-          ]
+                  ]
         },
         {
           name: 'status',
@@ -948,10 +934,6 @@ async function handleGlobalCommandSync(): Promise<Response> {
         { name: 'limit', description: 'How many entries (5-25)', type: 4, required: false, min_value: 5, max_value: 25 },
         { name: 'moderator_id', description: 'Only actions by this moderator ID', type: 3, required: false }
       ]
-    },
-    {
-      name: 'sync_status',
-      description: 'Dantotsu sync health (staff)'
     },
     {
       name: 'announcements',

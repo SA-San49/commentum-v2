@@ -484,7 +484,7 @@ async function sendFcmNotification(payload: FcmNotificationPayload): Promise<voi
     }
 
     // 3. Check user preferences (skip for forced types like bans/warnings)
-    // client_type-agnostic: a user may hold anilist/mal/simkl identities, so
+    // Look up tokens by user_id (AniList identity) so
     // match preferences by user_id only; if ANY row explicitly disables this
     // type, skip the send.
     if (!FORCE_SEND_TYPES.includes(payload.type)) {
@@ -501,7 +501,7 @@ async function sendFcmNotification(payload: FcmNotificationPayload): Promise<voi
 
     // 4. Get all active FCM tokens for this user
     // client_type-agnostic: tokens can be registered under any client
-    // (anilist/mal/simkl/...), so deliver to every ACTIVE token of the user
+    // (anilist), so deliver to every ACTIVE token of the user
     const { data: tokens } = await supabase
       .from('fcm_tokens')
       .select('fcm_token')

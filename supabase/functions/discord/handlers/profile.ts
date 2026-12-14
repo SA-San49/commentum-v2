@@ -4,7 +4,7 @@ import { sanitizePublicUserPointsData } from '../../points/privacy.ts'
 
 // Rich read-only views and staff tools:
 //   /user /comment /stats /queue /modlog /note /bans /leaderboard /mypoints
-//   /purge /audit /sync_status /announcements /customizations
+//   /purge /audit /announcements /customizations
 // Everything here reads straight from the DB. Counts use exact head-counts and
 // paged reads so results are not silently capped at PostgREST's 1000 rows.
 
@@ -22,10 +22,13 @@ const clip = (s: any, n = 200) => {
 const fmt = (n: any) => Number(n ?? 0).toLocaleString('en-US')
 const normClient = (c: string) => {
   const v = String(c || '').toLowerCase().trim()
-  return v === 'myanimelist' ? 'mal' : v
+  return v === 'anilist' ? 'anilist' : ''
 }
-const aliases = (c: string) => (normClient(c) === 'mal' ? ['mal', 'myanimelist'] : [normClient(c)])
-const platformLabel = (c: string) => ({ anilist: 'AniList', mal: 'MAL', myanimelist: 'MAL', simkl: 'SIMKL' } as any)[String(c).toLowerCase()] || String(c || '?')
+const aliases = (c: string) => {
+  const norm = normClient(c)
+  return norm ? [norm] : []
+}
+const platformLabel = (c: string) => (String(c || '').toLowerCase() === 'anilist' ? 'AniList' : String(c || '?'))
 const when = (d: any) => {
   if (!d) return 'never'
   const t = new Date(d).getTime()
@@ -242,10 +245,9 @@ export async function handleUserCommand(supabase: any, options: any[], userRole:
         fields.push(f(`${platformLabel(r.commentum_client_type)} account`, `\`${r.commentum_user_id}\` · ${r.commentum_username}`, false))
       }
       const link = (label: string, id: string, name: string) => id ? f(label, `\`${id}\` · ${name || '?'}`) : null
-      const l = rows.find((r) => r.linked_anilist_id || r.linked_mal_id || r.linked_simkl_id) || rows[0]
-      for (const x of [link('Linked AniList', l.linked_anilist_id, l.linked_anilist_username), link('Linked MAL', l.linked_mal_id, l.linked_mal_username), link('Linked SIMKL', l.linked_simkl_id, l.linked_simkl_username)]) if (x) fields.push(x)
-      const { data: dan } = await supabase.from('dantotsu_id_mappings').select('dantotsu_comment_id').limit(1)
-      if (dan !== null) fields.push(f('Dantotsu sync', 'Mappings table available. See `/sync_status`.', false))
+      const l = rows.find((r) => r.linked_anilist_id) || rows[0]
+      const linkedAni = link('Linked AniList', l.linked_anilist_id, l.linked_anilist_username)
+      if (linkedAni) fields.push(linkedAni)
     }
 
     const titles: Record<string, string> = { overview: '📋 Overview', moderation: '🛡️ Moderation', points: '⭐ Points', customization: '🎨 Customization', linked: '🔗 Linked accounts' }
@@ -381,7 +383,7 @@ export async function handleStatsCommand(supabase: any, userRole: string, option
       cTotal, cDeleted, cPinned, cLocked, c24, c7, c30, pending,
       uTotal, bans, shadows, mutes,
       rUser, rMod, rAdmin, rSuper, rApp, rOwner,
-      pAni, pMal, pSimkl, discordActive, servers, cfg,
+      pAni, discordActive, servers, cfg,
     ] = await Promise.all([
       count(head('comments')),
       count(head('comments').eq('deleted', true)),
@@ -402,8 +404,6 @@ export async function handleStatsCommand(supabase: any, userRole: string, option
       count(head('commentum_users').eq('commentum_user_role', 'app_owner')),
       count(head('commentum_users').eq('commentum_user_role', 'owner')),
       count(head('commentum_users').eq('commentum_client_type', 'anilist')),
-      count(head('commentum_users').in('commentum_client_type', ['mal', 'myanimelist'])),
-      count(head('commentum_users').eq('commentum_client_type', 'simkl')),
       count(head('discord_users').eq('is_active', true)),
       count(head('server_configs').eq('is_active', true)),
       supabase.from('config').select('key, value').in('key', ['system_enabled', 'voting_enabled', 'reporting_enabled', 'discord_notifications_enabled', 'points_enabled']),
@@ -425,7 +425,7 @@ export async function handleStatsCommand(supabase: any, userRole: string, option
       f('Engagement', `▲ ${fmt(up)}  ▼ ${fmt(down)}`),
       f('Reports', `${fmt(reps)} total · ${fmt(pending)} pending`),
       f('Pinned / Locked', `${fmt(cPinned)} / ${fmt(cLocked)}`),
-      f('Users', `${fmt(uTotal)} total · AniList ${fmt(pAni)} · MAL ${fmt(pMal)} · SIMKL ${fmt(pSimkl)}`, false),
+      f('Users', `${fmt(uTotal)} total · AniList ${fmt(pAni)}`, false),
       f('Staff', `Mods ${rMod} · Admins ${rAdmin} · Super ${rSuper} · App owners ${rApp} · Owners ${rOwner}`, false),
       f('Discord', `${fmt(discordActive)} registered · ${servers} servers`),
       f('Top commenters', (top || []).map((u: any, i: number) => `${i + 1}. ${u.commentum_username} (${platformLabel(u.commentum_client_type)}) — ${fmt(u.commentum_user_comment_count)}`).join('\n') || 'n/a', false),
@@ -433,13 +433,12 @@ export async function handleStatsCommand(supabase: any, userRole: string, option
     ]
 
     if (staff) {
-      const [fcm, notif24, adjustments, ads, annPub, mapped] = await Promise.all([
+      const [fcm, notif24, adjustments, ads, annPub] = await Promise.all([
         count(head('fcm_tokens').eq('is_active', true)),
         count(head('notifications').gte('created_at', ago(24))),
         count(head('user_point_adjustments')),
         count(head('user_ad_rewards')),
         count(head('announcements').eq('status', 'published')),
-        count(head('dantotsu_id_mappings')),
       ])
       const { data: pendingDiscord } = await supabase.from('discord_notifications').select('delivery_status').in('delivery_status', ['pending', 'failed']).limit(500)
       const failed = (pendingDiscord || []).filter((n: any) => n.delivery_status === 'failed').length
@@ -447,7 +446,7 @@ export async function handleStatsCommand(supabase: any, userRole: string, option
       fields.push(f('Points economy', `${fmt(adjustments)} manual adjustments · ${fmt(ads)} ad rewards`))
       fields.push(f('Push / notifications', `${fmt(fcm)} devices · ${fmt(notif24)} in 24h`))
       fields.push(f('Discord queue', `${(pendingDiscord || []).length - failed} pending · ${failed} failed`))
-      fields.push(f('Content', `${fmt(annPub)} announcements · ${fmt(mapped)} Dantotsu mappings`))
+      fields.push(f('Content', `${fmt(annPub)} announcements`))
     }
 
     return createEmbedResponse('📊 Commentum Statistics', 'Live numbers from the database', fields, 0x00B894, { text: staff ? 'Staff view' : 'Public view' }, undefined, false)
@@ -714,23 +713,6 @@ export async function handleAuditCommand(supabase: any, options: any[], userRole
   } catch (error) {
     console.error('Audit error:', error)
     return createErrorResponse(`Audit failed: ${(error as Error).message}`)
-  }
-}
-
-// ═════════════════════════════ /sync_status ═════════════════════════════
-export async function handleSyncStatusCommand(supabase: any, userRole: string) {
-  try {
-    if (!isStaff(userRole)) return createErrorResponse('Only moderators can view sync status.')
-    const head = (t: string) => supabase.from(t).select('*', { count: 'exact', head: true })
-    const [maps, media, cache] = await Promise.all([count(head('dantotsu_id_mappings')), count(head('media_id_map')), count(head('dantotsu_media_cache'))])
-    const { data: meta } = await supabase.from('dantotsu_sync_meta').select('key, value, updated_at').order('updated_at', { ascending: false }).limit(10)
-    // Never print token-like values
-    const lines = (meta || []).map((m: any) => `\`${m.key}\`: ${/token|secret|key|auth/i.test(m.key) ? '••••' : clip(m.value, 60)} (${when(m.updated_at)})`)
-    return createEmbedResponse('🔄 Dantotsu sync', lines.join('\n') || 'No sync metadata yet.', [
-      f('Comment mappings', fmt(maps)), f('Media ID map', fmt(media)), f('Media cache', fmt(cache)),
-    ], 0x0984E3, undefined, undefined, false)
-  } catch (error) {
-    return createErrorResponse(`Failed to read sync status: ${(error as Error).message}`)
   }
 }
 

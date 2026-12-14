@@ -4,7 +4,7 @@ import { getConfigs } from './configCache.ts'
 import { HIKARU_PROTECTED_OWNER_IDENTITIES } from './hikaruConfig.ts'
 
 export type CommentumRole = 'user' | 'moderator' | 'admin' | 'super_admin' | 'app_owner' | 'owner'
-export type SupportedProvider = 'anilist' | 'mal' | 'simkl'
+export type SupportedProvider = 'anilist'
 
 const ROLE_ORDER: readonly CommentumRole[] = [
   'user',
@@ -30,20 +30,16 @@ export const STAFF_ROLES: readonly CommentumRole[] = [
 export function normalizeProvider(provider: string | null | undefined): SupportedProvider | '' {
   const raw = String(provider ?? '').toLowerCase().trim()
   if (raw === 'anilist') return 'anilist'
-  if (raw === 'mal' || raw === 'myanimelist') return 'mal'
-  if (raw === 'simkl') return 'simkl'
   return ''
 }
 
 /**
  * Return the DB client_type values that correspond to a canonical provider
- * (handles historical 'mal' / 'myanimelist' alias without leaking across providers).
+ * (AniList-only; returns empty array for unsupported providers).
  */
 export function providerDbVariants(provider: string | null | undefined): string[] {
   const norm = normalizeProvider(provider)
-  if (norm === 'mal') return ['mal', 'myanimelist']
   if (norm === 'anilist') return ['anilist']
-  if (norm === 'simkl') return ['simkl']
   return []
 }
 

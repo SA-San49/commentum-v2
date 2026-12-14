@@ -2,24 +2,14 @@ import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
 import { validateUserInfo, validateMediaInfo, UserInfo, MediaInfo } from '../shared/clientAPIs.ts'
 import { verifyAdminAccess, getUserRole, getDisplayRole, extractAuthToken, canModerate, resolveEffectiveTargetRole, isSameProviderIdentity } from '../shared/auth.ts'
-import { verifyClientToken } from '../shared/clientAuth.ts'
+import { verifyClientToken, isClientTypeSupported, normalizeClientType } from '../shared/clientAuth.ts'
 import { queueDiscordNotification } from '../shared/discordNotifications.ts'
 import { queueFcmNotification } from '../shared/fcmNotifications.ts'
 import { parseMentions } from '../shared/mentionUtils.ts'
 import { getConfig, getConfigs, getUserRoleFromConfig } from '../shared/configCache.ts'
 import { translateText, getLanguageName } from '../shared/translate.ts'
 import { resolveMediaById, isUnknownMediaTitle } from '../shared/mediaResolver.ts'
-import {
-  danAuthenticate,
-  getDanModAuth,
-  danPostComment,
-  danEditComment,
-  danDeleteComment,
-  toDantotsuTag,
-} from '../shared/dantotsuClient.ts'
-import { resolveAnilistMediaId } from '../shared/mediaMapping.ts'
 import { checkRateLimits, rateLimitedResponse } from '../shared/rateLimit.ts'
-import { HIKARU_APP_ID } from '../shared/hikaruConfig.ts'
 import { getActiveRestriction, restrictionResponse } from '../shared/restrictions.ts'
 
 const corsHeaders = {
@@ -64,7 +54,7 @@ serve(async (req) => {
     )
 
     const reqBody = await req.json()
-    const { action, client_type, content, comment_id, parent_id, token, tag, user_info, media_info, access_token, target_language, anilist_token } = reqBody
+    const { action, client_type, content, comment_id, parent_id, tag, user_info, media_info, target_language } = reqBody
     const userAuthToken = extractAuthToken(req, reqBody)
 
     switch (action) {
@@ -220,6 +210,13 @@ serve(async (req) => {
         )
       }
 
+      if (!isClientTypeSupported(effectiveClientType)) {
+        return new Response(
+          JSON.stringify({ error: 'Unsupported client_type. Only anilist is supported.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+      effectiveClientType = normalizeClientType(effectiveClientType)
       verifiedUserFromToken = await verifyClientToken(effectiveClientType, userAuthToken)
       if (!verifiedUserFromToken) {
         return new Response(
@@ -314,8 +311,6 @@ serve(async (req) => {
         return rateLimitedResponse(`Too many ${action} requests. Try again in ${rl.retryAfter}s.`, rl.retryAfter, corsHeaders)
       }
     }
-    const userAnilistToken = anilist_token || (effectiveClientType === 'anilist' ? userAuthToken : null)
-
     switch (action) {
       case 'create':
         return await handleCreateComment(supabase, {
@@ -329,9 +324,7 @@ serve(async (req) => {
           mediaInfo,
           userRole,
           req,
-          configs,
-          token: userAuthToken,
-          anilistToken: userAnilistToken
+          configs
         })
 
       case 'edit':
@@ -341,9 +334,7 @@ serve(async (req) => {
           user_id,
           content,
           userRole,
-          req,
-          token: userAuthToken,
-          anilistToken: userAnilistToken
+          req
         })
 
       case 'delete':
@@ -352,9 +343,7 @@ serve(async (req) => {
           comment_id,
           user_id,
           userRole,
-          req,
-          token: userAuthToken,
-          anilistToken: userAnilistToken
+          req
         })
 
       case 'mod_delete':
@@ -363,9 +352,7 @@ serve(async (req) => {
           user_id,
           userRole,
           req,
-          verifiedUserFromToken,
-          token: userAuthToken,
-          anilistToken: userAnilistToken
+          verifiedUserFromToken
         })
 
       case 'translate':
@@ -599,41 +586,30 @@ async function handleCreateComment(supabase: any, params: any) {
     comment.translated_at = translation.translatedContent ? new Date().toISOString() : null
   }
 
-  let createdNotificationSent = false
-  const sendCreatedNotification = (danId?: number | null) => {
-    if (createdNotificationSent) return // never notify twice for one comment
-    createdNotificationSent = true
-    queueDiscordNotification({
-      type: 'comment_created',
-      comment: {
-        id: comment.id,
-        username: comment.username,
-        user_id: comment.user_id,
-        content: comment.content,
-        client_type: comment.client_type,
-        media_id: comment.media_id,
-        media_type: comment.media_type,
-        parent_id: comment.parent_id,
-        translated_content: comment.translated_content || null,
-        original_language: comment.original_language || null
-      },
-      user: userInfo,
-      media: {
-        id: mediaInfo.media_id,
-        title: mediaInfo.title,
-        year: mediaInfo.year,
-        poster: mediaInfo.poster,
-        type: mediaInfo.type,
-        client_type: comment.client_type
-      },
-      dantotsuSync: danId ? {
-        status: 'synced',
-        dantotsuCommentId: danId
-      } : {
-        status: `${HIKARU_APP_ID}_only`
-      }
-    })
-  }
+  queueDiscordNotification({
+    type: 'comment_created',
+    comment: {
+      id: comment.id,
+      username: comment.username,
+      user_id: comment.user_id,
+      content: comment.content,
+      client_type: comment.client_type,
+      media_id: comment.media_id,
+      media_type: comment.media_type,
+      parent_id: comment.parent_id,
+      translated_content: comment.translated_content || null,
+      original_language: comment.original_language || null
+    },
+    user: userInfo,
+    media: {
+      id: mediaInfo.media_id,
+      title: mediaInfo.title,
+      year: mediaInfo.year,
+      poster: mediaInfo.poster,
+      type: mediaInfo.type,
+      client_type: comment.client_type
+    }
+  })
 
   // Queue FCM Push Notification - NON-BLOCKING
   if (parent_id) {
@@ -774,98 +750,6 @@ async function handleCreateComment(supabase: any, params: any) {
     }
   }
 
-  // Queue Dantotsu 2-way sync in background - NON-BLOCKING
-  // Push to Dantotsu if user has AniList credentials (either direct AniList user, or anilistToken from MAL/SIMKL)
-  const danToken = anilistToken || (client_type === 'anilist' ? token : null)
-  if (danToken) {
-    const danPromise = (async () => {
-      let syncedDanId: number | null = null
-      // Dantotsu calls now use longer timeouts + retries; never let a slow
-      // Dantotsu hold the "new comment" notification back for more than 20s.
-      // (sendCreatedNotification is once-only, so finally{} won't double-send.)
-      const notifyTimer = setTimeout(() => sendCreatedNotification(null), 20_000)
-      try {
-        const auth = await danAuthenticate(danToken, supabase)
-        if (!auth) {
-          console.warn(`[DantotsuSync] Skipped comment ${comment.id}: Dantotsu authentication failed (token invalid/expired or Dantotsu unreachable)`)
-          return // finally{} below sends the notification
-        }
-
-        let danParentId: number | null = null
-        if (parent_id) {
-          const { data: parentMap } = await supabase
-            .from('dantotsu_id_mappings')
-            .select('dantotsu_comment_id')
-            .eq('commentum_id', parent_id)
-            .maybeSingle()
-          if (parentMap?.dantotsu_comment_id) {
-            danParentId = parentMap.dantotsu_comment_id
-          } else {
-            console.warn(`[DantotsuSync] Reply ${comment.id}: parent ${parent_id} has no Dantotsu mapping - it will be posted as a top-level comment on Dantotsu`)
-          }
-        }
-
-        // Dantotsu's tag is just the episode/chapter number. AnymeX sends
-        // things like "Episode 5" / "Chapter 5" / "episode:5" / 5 — extract
-        // the number; 'Spoiler' / 'General' / anything else stays null there.
-        const parsedTag = toDantotsuTag(tag)
-
-        let targetMediaId: number | null = null
-        if (client_type === 'anilist') {
-          const parsed = parseInt(String(media_id), 10)
-          if (!isNaN(parsed)) targetMediaId = parsed
-        } else {
-          targetMediaId = await resolveAnilistMediaId(supabase, client_type, media_id, mediaInfo?.type)
-        }
-        if (!targetMediaId) {
-          console.warn(`[DantotsuSync] Skipped comment ${comment.id}: could not resolve AniList media ID for ${client_type} ${media_id}`)
-          return // finally{} below sends the notification
-        }
-
-        // Dantotsu marks spoilers with ||text|| (their clients render it as
-        // tap-to-reveal) — wrap so our spoiler-tagged comments stay gated there.
-        const danContent = typeof tag === 'string' && tag.trim().toLowerCase() === 'spoiler'
-          ? `||${content}||`
-          : content
-
-        const danCommentId = await danPostComment({
-          authToken: auth.authToken,
-          userId: auth.userId,
-          mediaId: targetMediaId,
-          content: danContent,
-          tag: parsedTag,
-          parentCommentId: danParentId,
-        })
-
-        if (danCommentId) {
-          syncedDanId = danCommentId
-          await supabase.from('dantotsu_id_mappings').upsert({
-            dantotsu_comment_id: danCommentId,
-            commentum_id: comment.id,
-            media_id: targetMediaId,
-            origin: HIKARU_APP_ID,
-          }, { onConflict: 'dantotsu_comment_id' })
-          console.log(`[DantotsuSync] Comment ${comment.id} mapped to Dantotsu ${danCommentId} (media ${targetMediaId})`)
-        } else {
-          console.warn(`[DantotsuSync] Comment ${comment.id} was NOT posted to Dantotsu (media ${targetMediaId}, tag ${parsedTag}) - see [danPostComment] log above`)
-        }
-      } catch (err) {
-        console.error('[DantotsuSync] Error syncing new comment to Dantotsu:', err)
-      } finally {
-        clearTimeout(notifyTimer)
-        sendCreatedNotification(syncedDanId)
-      }
-    })()
-    // @ts-ignore
-    if (typeof EdgeRuntime !== 'undefined' && EdgeRuntime.waitUntil) {
-      // @ts-ignore
-      EdgeRuntime.waitUntil(danPromise)
-    }
-  } else {
-    console.log(`[DantotsuSync] Skipped comment ${comment.id}: no AniList token (client_type=${client_type}; non-anilist clients must send anilist_token)`)
-    sendCreatedNotification(null)
-  }
-
   return new Response(
     JSON.stringify({ success: true, comment: stripSensitiveFields(comment) }),
     { status: 201, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -873,7 +757,7 @@ async function handleCreateComment(supabase: any, params: any) {
 }
 
 async function handleEditComment(supabase: any, params: any) {
-  const { client_type, comment_id, user_id, content, userRole, req, token, anilistToken } = params
+  const { client_type, comment_id, user_id, content, userRole, req } = params
 
   const { data: comment } = await supabase
     .from('comments')
@@ -993,46 +877,6 @@ async function handleEditComment(supabase: any, params: any) {
 
   // No FCM notification for self-edits — user already knows they edited their own comment
 
-  // Queue Dantotsu 2-way edit sync in background - NON-BLOCKING
-  const danEditPromise = (async () => {
-    try {
-      const { data: mapping } = await supabase
-        .from('dantotsu_id_mappings')
-        .select('dantotsu_comment_id')
-        .eq('commentum_id', comment_id)
-        .maybeSingle()
-
-        if (mapping?.dantotsu_comment_id) {
-          const danToken = anilistToken || token
-          let auth = danToken ? await danAuthenticate(danToken, supabase) : null
-          if (!auth) auth = await getDanModAuth(supabase)
-          if (auth) {
-            // Keep the ||spoiler|| wrap on Dantotsu when editing a spoiler comment
-            let danContent = content
-            try {
-              const storedTags = comment.tags ? JSON.parse(comment.tags) : []
-              if (Array.isArray(storedTags) && storedTags.some((t: any) => String(t).toLowerCase() === 'spoiler')) {
-                danContent = `||${content}||`
-              }
-            } catch (_) { /* keep raw content */ }
-            const success = await danEditComment({
-              authToken: auth.authToken,
-              danCommentId: mapping.dantotsu_comment_id,
-              content: danContent,
-            })
-            console.log(`[DantotsuSync] Edited comment ${comment_id} on Dantotsu (${mapping.dantotsu_comment_id}): ${success}`)
-          }
-        }
-    } catch (err) {
-      console.error('[DantotsuSync] Error syncing edit to Dantotsu:', err)
-    }
-  })()
-  // @ts-ignore
-  if (typeof EdgeRuntime !== 'undefined' && EdgeRuntime.waitUntil) {
-    // @ts-ignore
-    EdgeRuntime.waitUntil(danEditPromise)
-  }
-
   return new Response(
     JSON.stringify({ success: true, comment: stripSensitiveFields(updatedComment) }),
     { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -1041,7 +885,7 @@ async function handleEditComment(supabase: any, params: any) {
 
 // Original delete - for own comments only
 async function handleDeleteComment(supabase: any, params: any) {
-  const { client_type, comment_id, user_id, userRole, req, token, anilistToken } = params
+  const { client_type, comment_id, user_id, userRole, req } = params
 
   const { data: comment } = await supabase
     .from('comments')
@@ -1118,37 +962,6 @@ async function handleDeleteComment(supabase: any, params: any) {
 
   // No FCM notification for self-deletes — user already knows they deleted their own comment
 
-  // Queue Dantotsu 2-way delete sync in background - NON-BLOCKING
-  const danDeletePromise = (async () => {
-    try {
-      const { data: mapping } = await supabase
-        .from('dantotsu_id_mappings')
-        .select('dantotsu_comment_id')
-        .eq('commentum_id', comment_id)
-        .maybeSingle()
-
-      if (mapping?.dantotsu_comment_id) {
-        const danToken = anilistToken || token
-        let auth = danToken ? await danAuthenticate(danToken, supabase) : null
-        if (!auth) auth = await getDanModAuth(supabase)
-        if (auth) {
-          const success = await danDeleteComment({
-            authToken: auth.authToken,
-            danCommentId: mapping.dantotsu_comment_id,
-          })
-          console.log(`[DantotsuSync] Deleted comment ${comment_id} on Dantotsu (${mapping.dantotsu_comment_id}): ${success}`)
-        }
-      }
-    } catch (err) {
-      console.error('[DantotsuSync] Error syncing delete to Dantotsu:', err)
-    }
-  })()
-  // @ts-ignore
-  if (typeof EdgeRuntime !== 'undefined' && EdgeRuntime.waitUntil) {
-    // @ts-ignore
-    EdgeRuntime.waitUntil(danDeletePromise)
-  }
-
   return new Response(
     JSON.stringify({ success: true, comment: stripSensitiveFields(deletedComment) }),
     { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -1157,7 +970,7 @@ async function handleDeleteComment(supabase: any, params: any) {
 
 // Mod delete - for moderators to delete other users' comments
 async function handleModDeleteComment(supabase: any, params: any) {
-  const { comment_id, user_id, userRole, req, verifiedUserFromToken, token, anilistToken } = params
+  const { comment_id, user_id, userRole, req, verifiedUserFromToken } = params
 
   const { data: comment } = await supabase
     .from('comments')
@@ -1264,41 +1077,6 @@ async function handleModDeleteComment(supabase: any, params: any) {
         client_type: deletedComment.client_type,
       },
     })
-  }
-
-  // Queue Dantotsu 2-way mod-delete sync in background - NON-BLOCKING
-  // Uses moderator credentials so mod deletes on AnymeX reflect on Dantotsu
-  const danModDeletePromise = (async () => {
-    try {
-      const { data: mapping } = await supabase
-        .from('dantotsu_id_mappings')
-        .select('dantotsu_comment_id')
-        .eq('commentum_id', comment_id)
-        .maybeSingle()
-
-      if (mapping?.dantotsu_comment_id) {
-        // Moderator auth: try mod token or caller's token if caller is Dantotsu mod
-        let auth = await getDanModAuth(supabase)
-        if (!auth) {
-          const danToken = anilistToken || token
-          if (danToken) auth = await danAuthenticate(danToken, supabase)
-        }
-        if (auth) {
-          const success = await danDeleteComment({
-            authToken: auth.authToken,
-            danCommentId: mapping.dantotsu_comment_id,
-          })
-          console.log(`[DantotsuSync] Mod-deleted comment ${comment_id} on Dantotsu (${mapping.dantotsu_comment_id}): ${success}`)
-        }
-      }
-    } catch (err) {
-      console.error('[DantotsuSync] Error syncing mod delete to Dantotsu:', err)
-    }
-  })()
-  // @ts-ignore
-  if (typeof EdgeRuntime !== 'undefined' && EdgeRuntime.waitUntil) {
-    // @ts-ignore
-    EdgeRuntime.waitUntil(danModDeletePromise)
   }
 
   return new Response(

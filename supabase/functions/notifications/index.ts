@@ -1,6 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.7/denonext/supabase-js.mjs'
-import { verifyClientToken } from '../shared/clientAuth.ts'
+import { verifyClientToken, isClientTypeSupported, normalizeClientType } from '../shared/clientAuth.ts'
 import { extractAuthToken } from '../shared/auth.ts'
 import { HIKARU_APP_ID } from '../shared/hikaruConfig.ts'
 
@@ -29,7 +29,14 @@ serve(async (req) => {
         { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
-    const verifiedUser = await verifyClientToken(client_type, authToken)
+    if (!isClientTypeSupported(client_type)) {
+      return new Response(
+        JSON.stringify({ error: 'Unsupported client_type. Only anilist is supported.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+    const normClientType = normalizeClientType(client_type)
+    const verifiedUser = await verifyClientToken(normClientType, authToken)
     if (!verifiedUser) {
       return new Response(
         JSON.stringify({ error: 'Invalid or expired access token' }),
@@ -42,7 +49,7 @@ serve(async (req) => {
         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
-    const authedBody = { ...body, client_type, user_id: verifiedUser.provider_user_id }
+    const authedBody = { ...body, client_type: normClientType, user_id: verifiedUser.provider_user_id }
     switch (action) {
       case 'register_token':
         return await handleRegisterToken(supabase, authedBody)
